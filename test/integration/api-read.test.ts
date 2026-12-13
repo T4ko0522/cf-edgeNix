@@ -9,8 +9,8 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import { env } from "cloudflare:test";
 import { drizzle } from "drizzle-orm/d1";
-import { apiApp } from "../../src/api/app";
-import * as schema from "../../src/db/schema";
+import { apiApp } from "../../src/http/app";
+import * as schema from "../../src/infrastructure/db/schema";
 import type { Env } from "../../src/types";
 
 // ─── ヘルパ ─────────────────────────────────────────────────────────────────

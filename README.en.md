@@ -10,12 +10,12 @@
 Cloudflare, Cloudflare Workers, and R2 are trademarks of Cloudflare, Inc.  
 
 cf-edgeNix turns a Cloudflare Workers deployment into a signed [Nix binary cache](https://nixos.org/manual/nix/stable/command-ref/new-cli/nix3-help-stores.html).  
-R2 holds the canonical NAR / narinfo, Workers Cache caches delivery responses, and D1 keeps build history, `latest`, rollback roots, and the GC live-set. Both narinfo and NAR reads go `Workers Cache → R2`; D1 is never on the read path. KV stores quota state and an optional `nix-cache-info` copy.
+R2 holds the canonical NAR and narinfo objects. Workers Cache stores delivery responses. D1 tracks builds, rollback roots, GC and R2 quota status.
 
 **Self-hosted, fully on Cloudflare.** You deploy your own Worker on your own Cloudflare account — the cache is yours, the signing key is yours, nothing routes through a third party.  
-And it stays entirely inside Cloudflare's edge (Workers + R2 + KV + D1 + Workers Cache + Workers Builds): **no VPS, no origin server, no container, no GitHub Actions deploy pipeline to maintain.**  
+And it stays entirely inside Cloudflare's edge (Workers + R2 + D1 + Workers Cache + Workers Builds): **no VPS, no origin server, no container, no GitHub Actions deploy pipeline to maintain.**
 The only thing running outside Cloudflare is a GitHub Actions job in your NixOS flake repo that checks out cf-edgeNix and runs its `scripts/publish.sh` to build, sign, and upload NARs.  
-> Your flake repo holds no publish logic of its own — just drop in the workflow template from [`.github/templates/publish-cache.yml`](.github/templates/publish-cache.yml).
+> Copy the [workflow template](.github/templates/publish-cache.yml) into your flake repository. Set the repository variable `PUBLISH_HOSTS` to a space-separated list of hosts and [configure the production environment](docs/setup.md#6-初回-publish), including `CACHE_PUBLIC_KEY`.
 
 The goal is a global, signed binary cache that costs nothing on Cloudflare's free tier. A 5-minute cron tracks R2 quota and trips a kill-switch before you ever bill.
 
@@ -30,7 +30,7 @@ flowchart LR
     W --> R2[(R2: NAR_BUCKET)]
 ```
 
-A Workers Cache hit never invokes the Worker (request collapsing built in). On a miss, the Worker reads R2 directly; absent objects return a `404` cached at the edge for 60 seconds. The quota guard still reads KV when the Worker runs. `nix-cache-info` resolves through `Workers Cache → KV → R2 → defaults`.
+On a Workers Cache miss, each isolate checks quota before serving R2 objects and caches the D1 decision for 60 seconds. Missing objects return a 404 cached for 60 seconds. If R2 has no `nix-cache-info`, the Worker generates it from configuration.
 
 ### Read path — NAR body
 
@@ -82,7 +82,7 @@ Workers Builds runs `wrangler d1 migrations apply --remote && wrangler deploy` o
 - `staging → ingest → finalize` three-phase publish, finalize moves `latest` in a single `db.batch()`
 - Deterministic `build_id` = `sha256(host:system:gitRev:flakeLockHash:toplevelStorePath)[:36]` — re-runs are idempotent
 - Per-host build history with rollback root registration
-- Safe generational GC: keep the latest 3 builds per host plus pins/rollback roots, then enforce a one-hour narinfo-to-NAR deletion grace period
+- Safe generational GC: consider the latest five generations per host for retention, protect the latest two plus pins and rollback roots under storage pressure, then enforce a one-hour narinfo-to-NAR deletion grace period
 
 ### Edge & cost
 

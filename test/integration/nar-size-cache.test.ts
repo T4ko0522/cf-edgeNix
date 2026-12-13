@@ -9,8 +9,8 @@
  */
 import { describe, expect, test } from "vitest";
 import { env } from "cloudflare:test";
-import { handleNar } from "../../src/handlers/nar";
-import * as memory from "../../src/cache/memory";
+import { handleNar } from "../../src/delivery/nar";
+import * as memory from "../../src/delivery/size-cache";
 import type { Env } from "../../src/types";
 
 function getEnv() {
@@ -29,7 +29,7 @@ describe("narsize L0 キャッシュ", () => {
     await putNar(f);
     const res = await handleNar(new Request(`https://example.com/nar/${f}`), getEnv(), f);
     expect(res.status).toBe(200);
-    expect(memory.get(`narsize:${f}`)).toBe("10");
+    expect(memory.get(f)).toBe(10);
   });
 
   test("HEAD 後に size が L0 に載る", async () => {
@@ -41,7 +41,7 @@ describe("narsize L0 キャッシュ", () => {
       f,
     );
     expect(res.status).toBe(200);
-    expect(memory.get(`narsize:${f}`)).toBe("10");
+    expect(memory.get(f)).toBe(10);
   });
 
   test("Range GET（cold）でも size が L0 に載り、206 が正しく返る", async () => {
@@ -54,7 +54,7 @@ describe("narsize L0 キャッシュ", () => {
     );
     expect(res.status).toBe(206);
     expect(res.headers.get("content-range")).toBe("bytes 0-4/10");
-    expect(memory.get(`narsize:${f}`)).toBe("10");
+    expect(memory.get(f)).toBe(10);
   });
 
   test("satisfiable な Range では headObject を呼ばない（キャッシュ値が使われる）", async () => {
@@ -64,7 +64,7 @@ describe("narsize L0 キャッシュ", () => {
     // content-addressed 運用ではこの食い違いは発生しない（テスト専用の状況）。
     const f = "sizecache04.nar.zst";
     await putNar(f);
-    memory.set(`narsize:${f}`, "5");
+    memory.set(f, 5);
 
     const res = await handleNar(
       new Request(`https://example.com/nar/${f}`, { headers: { range: "bytes=0-2" } }),
@@ -77,7 +77,7 @@ describe("narsize L0 キャッシュ", () => {
 
   test("size が L0 にあり object が GC 済みなら 404（安全側に倒れる）", async () => {
     const f = "sizecache05.nar.zst";
-    memory.set(`narsize:${f}`, "10"); // object は R2 に存在しない
+    memory.set(f, 10); // object は R2 に存在しない
     const res = await handleNar(
       new Request(`https://example.com/nar/${f}`, { headers: { range: "bytes=0-4" } }),
       getEnv(),
@@ -91,7 +91,7 @@ describe("narsize L0 キャッシュ", () => {
     // unsatisfiable だが、再検証（HEAD）で実 size=10 が得られれば 206 が正しい。
     const f = "sizecache06.nar.zst";
     await putNar(f);
-    memory.set(`narsize:${f}`, "5");
+    memory.set(f, 5);
 
     const res = await handleNar(
       new Request(`https://example.com/nar/${f}`, { headers: { range: "bytes=7-9" } }),
@@ -101,12 +101,12 @@ describe("narsize L0 キャッシュ", () => {
     expect(res.status).toBe(206);
     expect(res.headers.get("content-range")).toBe("bytes 7-9/10");
     // 再検証後の size が L0 に反映される
-    expect(memory.get(`narsize:${f}`)).toBe("10");
+    expect(memory.get(f)).toBe(10);
   });
 
   test("size が L0 にあり object が GC 済み + unsatisfiable Range → 416 ではなく 404（Codex 指摘）", async () => {
     const f = "sizecache07.nar.zst";
-    memory.set(`narsize:${f}`, "10"); // object は R2 に存在しない
+    memory.set(f, 10); // object は R2 に存在しない
     const res = await handleNar(
       new Request(`https://example.com/nar/${f}`, { headers: { range: "bytes=100-199" } }),
       getEnv(),

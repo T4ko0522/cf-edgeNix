@@ -1,64 +1,62 @@
 import type { Env } from "./types";
-import { route } from "./router";
-import { handleCacheInfo } from "./handlers/cacheInfo";
-import { handleNarinfo } from "./handlers/narinfo";
-import { handleNar } from "./handlers/nar";
-import { apiApp } from "./api/app";
+import { route } from "./delivery/router";
+import { handleCacheInfo } from "./delivery/cache-info";
+import { handleNarinfo } from "./delivery/narinfo";
+import { handleNar } from "./delivery/nar";
+import { apiApp } from "./http/app";
 import { checkReadPathAllowed } from "./quota/guard";
 import { runQuotaCheck } from "./quota/cron";
-import { runScheduledGc } from "./gc/cron";
+import { scheduleGc } from "./gc/schedule";
+import { recordAccess, pruneAccess } from "./access";
+import { narR2Key, narinfoR2Key } from "./infrastructure/keys";
 
-/**
- * cf-edgeNix Worker entry。
- *
- * narinfo は Workers Cache → R2、nix-cache-info は Workers Cache → KV → R2。
- * NAR 本体は Workers Cache → R2 streaming。read path は D1 を挟まない。
- * 管理系（/api/...）は hono OpenAPIHono アプリへ委譲し D1 を参照する。
- * 詳細は docs/spec.md §10。
- */
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
 
-    // /api/* は hono へ全委譲（受入 F2 のとおり read path は既存のまま）
     if (url.pathname.startsWith("/api/")) {
       return apiApp.fetch(req, env, ctx);
     }
 
     const r = route(url.pathname);
-    if (r.kind !== "not-found") {
+    if (r.kind === "not-found") return new Response("not found\n", { status: 404 });
+    if (!isReadMethod(req)) return methodNotAllowed();
+    try {
       const allowed = await checkReadPathAllowed(env);
       if (!allowed.ok) return allowed.response;
+    } catch (error) {
+      console.error("[quota] state unavailable", error);
+      return new Response("cache temporarily unavailable\n", {
+        status: 503,
+        headers: { "Cache-Control": "no-store", "Retry-After": "60" },
+      });
     }
 
-    switch (r.kind) {
-      case "cache-info":
-        if (!isReadMethod(req)) return methodNotAllowed();
-        return handleCacheInfo(env);
-
-      case "narinfo":
-        if (!isReadMethod(req)) return methodNotAllowed();
-        return handleNarinfo(env, r.storeHash);
-
-      case "nar":
-        if (req.method !== "GET" && req.method !== "HEAD") return methodNotAllowed();
-        return handleNar(req, env, r.fileName);
-
-      case "not-found":
-        return new Response("not found\n", { status: 404 });
-    }
+    if (r.kind === "cache-info") return handleCacheInfo(env);
+    const response = r.kind === "nar"
+      ? await handleNar(req, env, r.fileName)
+      : await handleNarinfo(env, r.storeHash);
+    const key = r.kind === "nar" ? narR2Key(r.fileName) : narinfoR2Key(r.storeHash);
+    const rate = req.method !== "GET" || !response.ok ? 0
+      : r.kind === "nar" && response.status === 200 ? 0.1 : 0.01;
+    recordAccess(env.CONTROL_DB, ctx, key, rate);
+    return response;
   },
 
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    if (controller.cron === "17 * * * *") {
-      await runScheduledGc(env, ctx);
-      return;
+    const tick = controller.scheduledTime;
+    if (new Date(tick).getUTCMinutes() === 0) {
+      ctx.waitUntil(pruneAccess(env.CONTROL_DB, tick).catch((error: unknown) =>
+        console.warn("[access] cleanup failed", error)));
     }
-    if (!env.CF_ACCOUNT_ID || !env.CF_ANALYTICS_TOKEN) {
-      console.warn("[quota] CF_ACCOUNT_ID or CF_ANALYTICS_TOKEN not set; skipping check");
-      return;
+    let sample;
+    try {
+      if (env.CF_ACCOUNT_ID && env.CF_ANALYTICS_TOKEN) {
+        sample = await runQuotaCheck(env, ctx, new Date());
+      }
+    } finally {
+      await scheduleGc(env, ctx, tick, sample);
     }
-    await runQuotaCheck(env, ctx, new Date());
   },
 } satisfies ExportedHandler<Env>;
 

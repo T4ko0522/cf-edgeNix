@@ -15,7 +15,7 @@
  */
 import { beforeEach, describe, expect, test } from "vitest";
 import { env } from "cloudflare:test";
-import { handleNar } from "../../src/handlers/nar";
+import { handleNar } from "../../src/delivery/nar";
 import type { Env } from "../../src/types";
 
 // ─── ヘルパ ─────────────────────────────────────────────────────────────────

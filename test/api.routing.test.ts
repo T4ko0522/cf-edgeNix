@@ -11,9 +11,8 @@
  *
  * 注: read 系 GET に対し 401/403 が返る場合は認証が誤って挟まっているバグを示す。
  */
-import { afterEach, describe, expect, test } from "vitest";
-import { apiApp } from "../src/api/app";
-import { __resetForTest } from "../src/quota/state";
+import { describe, expect, test } from "vitest";
+import { apiApp } from "../src/http/app";
 import type { QuotaSnapshot } from "../src/quota/types";
 
 // ─── テスト用 Env ─────────────────────────────────────────────────────────────
@@ -55,19 +54,13 @@ function makeEnv(opts?: { adminToken?: string; quotaSnapshot?: QuotaSnapshot | n
     : opts.quotaSnapshot === null ? null : JSON.stringify(opts.quotaSnapshot);
   return {
     NAR_BUCKET: {} as R2Bucket,
-    META_KV: {
-      get: async () => quotaValue,
-      put: async () => undefined,
-    } as unknown as KVNamespace,
-    CONTROL_DB: makeFakeD1(),
+    CONTROL_DB: quotaValue === null ? makeFakeD1() : {
+      prepare: () => ({ first: async () => ({ snapshot: quotaValue }) }),
+    } as unknown as D1Database,
     ADMIN_TOKEN: opts?.adminToken,
     CACHE_INFO_PRIORITY: "r2",
   };
 }
-
-afterEach(() => {
-  __resetForTest();
-});
 
 // ─── write 系: 認証ガード ─────────────────────────────────────────────────────
 

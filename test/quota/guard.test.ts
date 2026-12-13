@@ -1,20 +1,10 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import type { Env } from "../../src/types";
+import { quotaDatabase } from "./database";
 import { checkReadPathAllowed, currentMonthUtc, secondsUntilMonthEnd } from "../../src/quota/guard";
 import { __resetForTest, setQuotaSnapshot } from "../../src/quota/state";
 import type { QuotaSnapshot } from "../../src/quota/types";
 
-function makeEnv(): Env {
-  const kvStore = new Map<string, string>();
-  return {
-    NAR_BUCKET: {} as R2Bucket,
-    META_KV: {
-      get: vi.fn(async (key: string) => kvStore.get(key) ?? null),
-      put: vi.fn(async (key: string, val: string) => { kvStore.set(key, val); }),
-    } as unknown as KVNamespace,
-    CONTROL_DB: {} as D1Database,
-  };
-}
+function makeEnv() { return quotaDatabase().env; }
 
 function snapshot(state: QuotaSnapshot["state"], month = "2026-06"): QuotaSnapshot {
   return {

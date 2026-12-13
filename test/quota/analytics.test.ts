@@ -5,7 +5,6 @@ import { classifyActionType, fetchR2Usage } from "../../src/quota/analytics";
 function makeEnv(): Env {
   return {
     NAR_BUCKET: {} as R2Bucket,
-    META_KV: {} as KVNamespace,
     CONTROL_DB: {} as D1Database,
     CF_ACCOUNT_ID: "account-id",
     CF_ANALYTICS_TOKEN: "token",
@@ -133,6 +132,7 @@ describe("fetchR2Usage", () => {
 
     await expect(fetchR2Usage(makeEnv(), new Date("2026-06-25T12:00:00.000Z"))).resolves.toEqual({
       storageBytes: 1_500_000_000,
+      storageObservedAt: Date.parse("2026-06-25T11:55:00Z"),
       classAOperations: 0,
       classBOperations: 0,
     });

@@ -13,7 +13,7 @@
  */
 import { beforeEach, describe, expect, test } from "vitest";
 import { env } from "cloudflare:test";
-import { apiApp } from "../../src/api/app";
+import { apiApp } from "../../src/http/app";
 import type { Env } from "../../src/types";
 
 // ─── ヘルパ ─────────────────────────────────────────────────────────────────
@@ -276,7 +276,6 @@ describe("API エラーの内部露出抑止", () => {
       CONTROL_DB: fakeD1,
       ADMIN_TOKEN: "idempotency-test-token",
       NAR_BUCKET: {} as R2Bucket,
-      META_KV: {} as KVNamespace,
       CACHE_INFO_PRIORITY: "r2",
     };
 

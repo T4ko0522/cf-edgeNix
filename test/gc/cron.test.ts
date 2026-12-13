@@ -5,7 +5,6 @@ import { runScheduledGc } from "../../src/gc/cron";
 function env(adminToken?: string): Env {
   return {
     NAR_BUCKET: {} as R2Bucket,
-    META_KV: {} as KVNamespace,
     CONTROL_DB: {} as D1Database,
     ADMIN_TOKEN: adminToken,
   };
@@ -14,26 +13,26 @@ function env(adminToken?: string): Env {
 describe("runScheduledGc", () => {
   test("grace済みNARを先に削除してから新しいnarinfoを非公開化する", async () => {
     const phases: string[] = [];
-    const internalFetch = vi.fn(async (request: Request) => {
-      expect(request.headers.get("authorization")).toBe("Bearer secret");
-      phases.push((await request.json() as { phase: string }).phase);
-      return Response.json({ ok: true, processed: 1, dead_remaining: 0 });
+    const execute = vi.fn(async (_env: Env, _ctx: ExecutionContext, options: { phase: string; max_deletes: number }) => {
+      phases.push(options.phase);
+      expect(options.max_deletes).toBe(10);
+      return { processed: 1, dead_remaining: 0 };
     });
 
-    await runScheduledGc(env("secret"), {} as ExecutionContext, internalFetch);
+    await runScheduledGc(env("secret"), {} as ExecutionContext, execute);
 
     expect(phases).toEqual(["nar", "narinfo"]);
   });
 
   test("ADMIN_TOKEN未設定ならGCを実行しない", async () => {
-    const internalFetch = vi.fn();
-    await runScheduledGc(env(), {} as ExecutionContext, internalFetch);
-    expect(internalFetch).not.toHaveBeenCalled();
+    const execute = vi.fn();
+    await runScheduledGc(env(), {} as ExecutionContext, execute);
+    expect(execute).not.toHaveBeenCalled();
   });
 
-  test("GC APIの失敗をscheduled handlerへ伝播する", async () => {
-    const internalFetch = vi.fn(async () => new Response("failed", { status: 500 }));
-    await expect(runScheduledGc(env("secret"), {} as ExecutionContext, internalFetch))
-      .rejects.toThrow("scheduled GC nar failed: 500");
+  test("GC処理の失敗をscheduled handlerへ伝播する", async () => {
+    const execute = vi.fn(async () => { throw new Error("delete failed"); });
+    await expect(runScheduledGc(env("secret"), {} as ExecutionContext, execute))
+      .rejects.toThrow("delete failed");
   });
 });

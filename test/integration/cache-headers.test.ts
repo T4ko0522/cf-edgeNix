@@ -14,14 +14,14 @@
  * - nar 404: negative cache（max-age=60）
  * - nar 206/416: no-store（Workers Cache は 206 を保存しないが意図を明文化）
  * - /api/*: 全応答 no-store（ヒューリスティック 2h キャッシュによる latest stale 事故防止）
- * - narinfo は旧 KV データを参照せず、R2 の更新・削除を反映する
+ * - narinfo はR2 の更新・削除を反映する
  */
 import { describe, expect, test } from "vitest";
 import { env } from "cloudflare:test";
-import { apiApp } from "../../src/api/app";
-import { handleNarinfo } from "../../src/handlers/narinfo";
-import { handleCacheInfo } from "../../src/handlers/cacheInfo";
-import { handleNar } from "../../src/handlers/nar";
+import { apiApp } from "../../src/http/app";
+import { handleNarinfo } from "../../src/delivery/narinfo";
+import { handleCacheInfo } from "../../src/delivery/cache-info";
+import { handleNar } from "../../src/delivery/nar";
 import type { Env } from "../../src/types";
 
 function getEnv() {
@@ -36,9 +36,8 @@ const NAR_CONTENT = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
 // ─── narinfo ─────────────────────────────────────────────────────────────────
 
 describe("narinfo のキャッシュヘッダ契約", () => {
-  test("旧 KV に別の narinfo が残っていても R2 の正本を返す", async () => {
+  test("R2 の正本を返す", async () => {
     const eenv = getEnv();
-    await eenv.META_KV.put(`narinfo:${STORE_HASH}`, "stale narinfo\n");
     await eenv.NAR_BUCKET.put(`${STORE_HASH}.narinfo`, NARINFO_BODY);
 
     const res = await handleNarinfo(eenv, STORE_HASH);
@@ -72,9 +71,8 @@ describe("narinfo のキャッシュヘッダ契約", () => {
     expect(res.headers.get("cache-tag")).toBe(`narinfo-miss,narinfo:${missing}`);
   });
 
-  test("旧 KV に narinfo が残っていても R2 から消えたら 404 を返す", async () => {
+  test("R2 から消えたら 404 を返す", async () => {
     const eenv = getEnv();
-    await eenv.META_KV.put(`narinfo:${STORE_HASH}`, NARINFO_BODY);
     await eenv.NAR_BUCKET.put(`${STORE_HASH}.narinfo`, NARINFO_BODY);
     const warm = await handleNarinfo(eenv, STORE_HASH);
     expect(warm.status).toBe(200);
@@ -88,6 +86,12 @@ describe("narinfo のキャッシュヘッダ契約", () => {
 // ─── nix-cache-info ──────────────────────────────────────────────────────────
 
 describe("nix-cache-info のキャッシュヘッダ契約", () => {
+  test("R2 の設定が既定値に優先する", async () => {
+    await getEnv().NAR_BUCKET.put("nix-cache-info", "Priority: 7\n");
+    const response = await handleCacheInfo(getEnv());
+    expect(await response.text()).toBe("Priority: 7\n");
+  });
+
   test("Cache-Control public, max-age=3600 + Cache-Tag cache-info", async () => {
     const res = await handleCacheInfo(getEnv());
     expect(res.status).toBe(200);

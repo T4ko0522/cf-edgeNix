@@ -9,16 +9,18 @@
  */
 import { beforeEach, describe, expect, test } from "vitest";
 import { env } from "cloudflare:test";
-import { apiApp } from "../../src/api/app";
-import { getDb } from "../../src/db/client";
-import { computeLiveSet } from "../../src/db/queries";
-import { handleNarinfo } from "../../src/handlers/narinfo";
+import { apiApp } from "../../src/http/app";
+import { getDb } from "../../src/infrastructure/db/client";
+import { planGc } from "../../src/gc/plan";
+import { computeLiveSet } from "../../src/gc/plan";
+import { handleNarinfo } from "../../src/delivery/narinfo";
 import type { Env } from "../../src/types";
 
 // ─── ヘルパ ─────────────────────────────────────────────────────────────────
 
 async function applyMigrations(db1: D1Database) {
   const stmts = [
+    `CREATE TABLE IF NOT EXISTS gc_evictions (build_id TEXT PRIMARY KEY, created_at INTEGER NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS \`build_closure\` (\`build_id\` text NOT NULL, \`store_hash\` text NOT NULL, \`nar_key\` text, PRIMARY KEY(\`build_id\`, \`store_hash\`))`,
     `CREATE INDEX IF NOT EXISTS \`idx_build_closure_store\` ON \`build_closure\` (\`store_hash\`)`,
     `CREATE TABLE IF NOT EXISTS \`build_manifests\` (\`build_id\` text PRIMARY KEY NOT NULL, \`host\` text NOT NULL, \`system\` text NOT NULL, \`git_rev\` text NOT NULL, \`flake_lock_hash\` text NOT NULL, \`toplevel_store_path\` text NOT NULL, \`closure_json_key\` text NOT NULL, \`manifest_key\` text NOT NULL, \`manifest_hash\` text NOT NULL, \`created_at\` integer NOT NULL)`,
@@ -126,6 +128,7 @@ const finalizeBody = {
 
 async function cleanupTables(db1: D1Database) {
   for (const table of [
+    "gc_evictions",
     "build_closure",
     "build_manifests",
     "nar_files",
@@ -682,65 +685,22 @@ describe("POST /api/gc/dry-run（G8）", () => {
     expect(liveKeys).toContain(buildBNarKey);
   });
 
-  test("keep_generations: host ごとに最新 3 published 世代が保護される", async () => {
+  test("keep_generations: host ごとに最新 5 published 世代が保護される", async () => {
     const eenv = authedEnv();
-    const db1 = (env as unknown as Env).CONTROL_DB;
-
-    const buildsToCreate = [
-      {
-        buildId: "gc-keep-build-1",
-        storeHash: "keep0001keep0001keep0001keep0001",
-        createdAt: 1700000001000,
-        publishedAt: 1000,
-        fileHashChar: "1",
-        status: "published" as const,
-      },
-      {
-        buildId: "gc-keep-build-2",
-        storeHash: "keep0002keep0002keep0002keep0002",
-        createdAt: 1700000002000,
-        publishedAt: 2000,
-        fileHashChar: "2",
-        status: "published" as const,
-      },
-      {
-        buildId: "gc-keep-build-3",
-        storeHash: "keep0003keep0003keep0003keep0003",
-        createdAt: 1700000003000,
-        publishedAt: 3000,
-        fileHashChar: "3",
-        status: "published" as const,
-      },
-      {
-        buildId: "gc-keep-build-4",
-        storeHash: "keep0004keep0004keep0004keep0004",
-        createdAt: 1700000004000,
-        publishedAt: 4000,
-        fileHashChar: "4",
-        status: "published" as const,
-      },
-    ];
-
     const created: Awaited<ReturnType<typeof insertBuildWithClosure>>[] = [];
-    for (const build of buildsToCreate) {
-      created.push(await insertBuildWithClosure(db1, build));
+    for (let generation = 1; generation <= 6; generation++) {
+      created.push(await insertBuildWithClosure(eenv.CONTROL_DB, {
+        buildId: `gc-keep-build-${generation}`,
+        storeHash: `keep000${generation}`.repeat(4),
+        createdAt: 1700000000000 + generation * 1000,
+        publishedAt: generation * 1000,
+        fileHashChar: String(generation),
+        status: "published",
+      }));
     }
-
     const liveSet = await computeLiveSet(getDb(eenv));
-    const liveKeys = liveSet.liveNarKeys;
-    const deadCandidates = liveSet.deadCandidates;
-
-    expect(liveKeys).toEqual(expect.arrayContaining([
-      created[1]!.narKey,
-      created[2]!.narKey,
-      created[3]!.narKey,
-    ]));
-    expect(deadCandidates).toContain(created[0]!.narKey);
-    expect(deadCandidates).not.toEqual(expect.arrayContaining([
-      created[1]!.narKey,
-      created[2]!.narKey,
-      created[3]!.narKey,
-    ]));
+    expect(liveSet.liveNarKeys).toEqual(expect.arrayContaining(created.slice(1).map((build) => build.narKey)));
+    expect(liveSet.deadCandidates).toEqual([created[0]!.narKey]);
   });
 
   test("pinned_builds: pin された build の closure が live 扱いになる", async () => {
@@ -776,6 +736,7 @@ describe("POST /api/gc/dry-run（G8）", () => {
       createdAt: 1700000003000,
       publishedAt: 3000,
       fileHashChar: "6",
+      status: "failed",
     });
     const oldest = await insertBuildWithClosure(db1, {
       buildId: "gc-stale-build-oldest",
@@ -783,6 +744,7 @@ describe("POST /api/gc/dry-run（G8）", () => {
       createdAt: 1700000001000,
       publishedAt: 1000,
       fileHashChar: "7",
+      status: "failed",
     });
     const middle = await insertBuildWithClosure(db1, {
       buildId: "gc-stale-build-middle",
@@ -790,6 +752,7 @@ describe("POST /api/gc/dry-run（G8）", () => {
       createdAt: 1700000002000,
       publishedAt: 2000,
       fileHashChar: "8",
+      status: "failed",
     });
 
     const liveSet = await computeLiveSet(getDb(eenv), 0);
@@ -1193,10 +1156,8 @@ describe("POST /api/gc/execute", () => {
     expect(await countRows(db1, "store_paths", "store_hash", deadHash)).toBe(1);
   });
 
-  test("phase=narinfo: R2 narinfo を削除し旧 KV には触れない", async () => {
+  test("phase=narinfo: R2 narinfo を削除し NAR は保持する", async () => {
     const eenv = authedEnv();
-    const deadKvNarinfoKey = `narinfo:${deadHash}`;
-    await eenv.META_KV.put(deadKvNarinfoKey, `StorePath: /nix/store/${deadHash}-dead`);
     const db1 = (env as unknown as Env).CONTROL_DB;
     await insertDeadStorePath(db1);
     await putDeadObjects(eenv);
@@ -1216,8 +1177,6 @@ describe("POST /api/gc/execute", () => {
       d1_build_closure: 0,
       d1_builds_pruned: 0,
     });
-    expect(await eenv.META_KV.get(deadKvNarinfoKey, "text"))
-      .toBe(`StorePath: /nix/store/${deadHash}-dead`);
     expect(await eenv.NAR_BUCKET.get(deadNarinfoKey)).toBeNull();
     expect(await eenv.NAR_BUCKET.get(deadNarKey)).not.toBeNull();
     expect(await countRows(db1, "store_paths", "store_hash", deadHash)).toBe(1);
@@ -1590,5 +1549,21 @@ describe("POST /api/gc/execute", () => {
     );
     expect(res.status).toBe(200);
     expect(await countRows(db1, "gc_marks", "nar_key", deadNarKey)).toBe(1);
+  });
+});
+
+
+describe("GC candidate page", () => {
+  test("候補数を返しながら取得件数を制限する", async () => {
+    const db1 = (env as unknown as Env).CONTROL_DB;
+    await applyMigrations(db1);
+    await cleanupTables(db1);
+    for (const suffix of ["a", "b", "c"]) {
+      await db1.prepare("INSERT INTO nar_files (file_hash, nar_key, file_size, compression, created_at) VALUES (?, ?, 1, 'zstd', 0)")
+        .bind(suffix, `nar/${suffix}.nar.zst`).run();
+    }
+    const page = await planGc(getDb(authedEnv()), "narinfo", 2);
+    expect(page).toEqual({ total: 3, narKeys: ["nar/a.nar.zst", "nar/b.nar.zst"] });
+    await cleanupTables(db1);
   });
 });

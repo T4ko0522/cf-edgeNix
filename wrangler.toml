@@ -7,8 +7,8 @@ compatibility_flags = ["nodejs_compat"]
 # Workers Cache（Worker の手前に置かれるレスポンスキャッシュ）
 #   - GET/HEAD の応答を Cache-Control に従って edge にキャッシュ
 #     （tiered cache + request collapsing 内蔵）
-#   - ヒット時は Worker 自体が起動しない（KV / R2 に一切到達しない）
-#   - /api/* は no-store を返すため対象外（src/api/app.ts）
+#   - ヒット時は Worker 自体が起動しない（D1 / R2 に一切到達しない）
+#   - /api/* は no-store を返すため対象外（src/http/app.ts）
 #   - killed 時の quota 503 も no-store（src/quota/guard.ts）
 #   - 無効化は Cache-Tag ベースの purge（GC / publish finalize）
 # ─────────────────────────────────────────────────────────────
@@ -33,19 +33,14 @@ command = "bun run build:web"
 # ─────────────────────────────────────────────────────────────
 # Bindings
 #   R2  : NAR / narinfo の正本（source of truth / read path の終点）
-#   KV  : quota 状態と世代カウンタ、任意の nix-cache-info コピー
-#   D1  : control plane（build履歴 / latest / rollback root / GC live set）
+#   D1  : control plane（quota / build履歴 / latest / rollback root / GC live set）
 # spec docs/spec.md §4, §6, §7 を参照。
-# 実 ID は `wrangler r2 bucket create` / `kv namespace create` / `d1 create` で発行して埋める。
+# 実 ID は `wrangler r2 bucket create` / `d1 create` で発行して埋める。
 # ─────────────────────────────────────────────────────────────
 
 [[r2_buckets]]
 binding = "NAR_BUCKET"
 bucket_name = "cf-edgenix-nar"
-
-[[kv_namespaces]]
-binding = "META_KV"
-id = "396c7db249e04c2c819d4c25d2b47cd4"
 
 [[d1_databases]]
 binding = "CONTROL_DB"
@@ -61,7 +56,7 @@ CF_ACCOUNT_ID = "8aa8b75c4cc3e97fdcef331a87539b11"
 QUOTA_R2_BUCKET_NAME = "cf-edgenix-nar"
 
 [triggers]
-crons = ["*/5 * * * *", "17 * * * *"]
+crons = ["*/5 * * * *"]
 
 # Workers Logs を有効化（dashboard の Logs タブ / wrangler tail で確認可能）。
 # invocation_logs = true で 1 リクエスト 1 行のサマリログも残す。

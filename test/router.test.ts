@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { route } from "../src/router";
+import { route } from "../src/delivery/router";
 
 describe("route", () => {
   test("nix-cache-info", () => {

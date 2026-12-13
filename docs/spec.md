@@ -87,7 +87,7 @@ Cloudflare WorkersがNix binary cache endpointとして配信
 
 より本質的には、
 
-> 一般的なNix binary cache serverを、Cloudflare Workers / KV / D1 / R2でCloudflare Nativeに再構築する
+> 一般的なNix binary cache serverを、Cloudflare Workers / D1 / R2でCloudflare Nativeに再構築する
 
 という試みである。
 
@@ -107,8 +107,7 @@ nar/<file-hash>.nar.zst
 | ---------------- | ----------------------------------------------- |
 | GitHub Actions   | NixOS system closureをビルドする（signed publisher）    |
 | R2               | NAR本体と`.narinfo`の正本（source of truth / read path の終点） |
-| Workers KV       | quota 状態・世代カウンタと任意の `nix-cache-info` コピー |
-| D1               | build履歴・latest pointer・rollback root・GC live setのcontrol plane（read path には載せない） |
+| D1 | build履歴、latest、rollback root、GC、Quota の状態 |
 | Workers          | Nix client向けHTTP binary cache gateway + 管理API    |
 | Workers Cache    | Worker 手前の edge cache（narinfo / NAR / negative cache） |
 
@@ -129,10 +128,10 @@ flowchart LR
     Client[Nix client] --> WC[(Workers Cache)]
     WC -. miss .-> W
     W -->|narinfo / NAR| R2
-    W -->|quota / nix-cache-info| KV[(KV)]
+    W -->|Quota 初回・60秒ごと| D1
 ```
 
-narinfo / NAR は `Workers Cache(edge) → R2`、`nix-cache-info` は `Workers Cache(edge) → KV → R2 → 既定値` で配信し、D1 を挟まない。Worker 起動時の quota 判定は KV を読む。D1 は publish / rollback / GC / manifest の control plane として、管理API側からのみ参照する。
+配信前に [Quota](quota.md) を確認する。各 isolate は D1 の判定結果を 60 秒間保持する。配信データは R2 から取得する。
 
 ---
 
@@ -152,7 +151,7 @@ nix-cache-info
 ```
 
 これらは R2 上に決定的キー（`<store-hash>.narinfo` など）で保存し、store hash から lookup なしに直接引ける。
-そのため read path に D1 を挟まず、次の経路で返す。
+Quota 判定後は、次の経路で返す。
 
 ```text
 GET /<hash>.narinfo
@@ -168,7 +167,7 @@ GET /<hash>.narinfo
 ```text
 edge: Workers Cache（wrangler.toml [cache]）
   Worker の手前でレスポンスを Cache-Control に従いキャッシュする
-  ヒット時は Worker 自体が起動しない（KV / R2 に一切到達しない）
+  ヒット時は Worker 自体が起動しない（D1 / R2 に一切到達しない）
   tiered cache + request collapsing（同一キー同時リクエストは 1 実行に集約）内蔵
   404 も短 TTL（max-age=60）でキャッシュする negative cache を担う
   無効化は Cache-Tag ベース（narinfo:<storeHash> / nar:<fileName> / cache-info）
@@ -177,9 +176,9 @@ R2:
   narinfo / NAR本体の正本（source of truth）
 ```
 
-KV は quota 状態・世代カウンタと任意の `nix-cache-info` コピーを持つ。`nix-cache-info` は KV miss 時に R2 を読み、R2 にも無ければ `CACHE_INFO_PRIORITY` から既定値を返す。publish はこのコピーを自動投入しない。
+`nix-cache-info` は R2 を参照し、未登録時は `CACHE_INFO_PRIORITY` から既定値を生成する。
 
-かつて存在した isolate ローカルの L0 メモリキャッシュは Workers Cache 導入で廃止した。
+narinfo の isolate ローカルキャッシュは廃止した。
 edge ヒット時は Worker が起動せず L0 は参照されないため実効ヒット率がほぼゼロになる一方、
 GC 後の isolate stale（他 isolate のメモリは無効化できない）という負債だけが残るためである。
 
@@ -191,13 +190,13 @@ git rev -> toplevel store path
 build履歴 / rollback root / GC live set
 ```
 
-これらの正本は D1 に置く。narinfo は store hash から R2 を直接読み、D1 は publish / rollback / GC / manifest 管理に限定する。
+D1 はこれらの管理情報と Quota の判定結果を保存する。
 
 ---
 
 ### 6.2 NAR本体
 
-NAR本体は大きいため、Worker メモリ / KV / D1には載せない。
+NAR本体は大きいため、Worker メモリ / D1には載せない。
 
 NAR 配信は **Worker 経由**に決定する。Worker 内で認証・統計・rate limit・ヘッダ整形を挟めることを優先する。
 
@@ -235,7 +234,7 @@ D1には以下の情報を持たせる。
 
 store path と NAR は build をまたいで共有されるため、`nar_objects` 1テーブルに `build_id` を持たせて所有させるのではなく、`store_paths` / `nar_files` / `build_closure` に分割する。
 
-**schema の正本は `src/db/schema.ts`（Drizzle ORM 定義）である。** 以下の SQL は概念説明用であり、実際の DDL は `migrations/0001_init.sql`（drizzle-kit 生成）を参照すること。
+**schema の正本は `src/infrastructure/db/schema.ts`（Drizzle ORM 定義）である。** 以下の SQL は概念説明用であり、実際の DDL は `migrations/` を順に参照すること。
 
 ```sql
 builds(
@@ -339,7 +338,7 @@ GET /api/builds/<build_id>/manifest.json
 
 なお manifest 自体には署名を付けない（決定）。理由と、将来 public cache 化する場合に署名 + freshness を再検討する判断軸は `fixme.md` を参照。
 
-GC は narinfo の非公開化、1 時間の grace、live-set 再検証、NAR の物理削除の順で実行する。hourly Cronは前回のgrace済みNARを最大10件削除した後、新しいnarinfoを最大10件非公開化する。詳細は §8 と `docs/publish.md` を参照。
+GC は narinfo の非公開化、1 時間の grace、live-set 再検証、NAR の物理削除の順で実行する。定期 GC は前回のgrace済みNARを最大10件削除した後、新しいnarinfoを最大10件非公開化する。詳細は §8 と `docs/publish.md` を参照。
 
 ---
 
@@ -378,7 +377,7 @@ delete candidates:
 重要なのは、R2 objectを単純に日付で削除しないこと。
 Nix store pathは世代間で共有されるため、古いbuild由来に見えるNARが最新buildでも必要な場合がある。
 
-そのため、D1 上の host ごとの最新 3 published build、pin、rollback root、24 時間以内の staging build から到達可能な closure を live set として扱い、mark-and-sweep 方式で GC する。
+そのため、D1 上の host ごとの通常 5 世代（容量逼迫時は最低 2 世代）、pin、rollback root、24 時間以内の staging build から到達可能な closure を live set として扱い、mark-and-sweep 方式で GC する。
 
 ```text
 rollback_roots
@@ -469,7 +468,7 @@ key rotation:
 
 publish用認証:
   - R2 S3 互換 API 専用の R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY を使う
-  - 管理 API は ADMIN_TOKEN を使い、KV write 用トークンは持たない
+  - 管理 API は ADMIN_TOKEN を使う
   - D1 write は Worker 側の Drizzle batch（POST /api/publish/*）で行うため、
     publish スクリプトは D1 直接操作用トークンを持たない
 
@@ -491,7 +490,6 @@ latest / rollback API の保護:
 ```text
 GET /nix-cache-info
   → Workers Cache (edge)
-  → KV
   → R2
 
 GET /<hash>.narinfo
@@ -504,9 +502,9 @@ GET /nar/<file-hash>.nar.zst
   → R2 streaming
 ```
 
-narinfo は `edge → R2`、`nix-cache-info` は `edge → KV → R2 → 既定値` で返し、read path に D1 を挟まない。
+エッジのミス時は R2 の取得前に Quota を判定する。
 NAR本体は Worker 経由で R2 から streaming で返し、full 200 のみ edge に載る（HEAD / Range / ETag を自前実装する）。
-管理系（`/api/hosts/<host>/latest`、`/api/builds/...`、rollback、GC、publish 確定）のみ D1 を参照する。
+管理系（`/api/hosts/<host>/latest`、`/api/builds/...`、rollback、GC、publish 確定）は D1 を参照する。
 `/api/*` は latest pointer など鮮度が意味を持つ control plane のため、全応答に `Cache-Control: no-store` を
 付けて Workers Cache の対象外にする（Cache-Control のない 200 はヒューリスティックで最大 2 時間
 キャッシュされるため、明示しないと publish 直後の latest が stale になる）。
@@ -590,12 +588,12 @@ Cloudflare構成:
 ### 第一候補
 
 **NixOS環境をどこでも即再現するCloudflare Binary Cache構想**
-GitHub Actionsでビルドし、R2/KV/D1で配布・保持・rollbackする
+GitHub Actionsでビルドし、R2/D1で配布・保持・rollbackする
 
 ### 技術寄り
 
 **Cloudflare NativeなNix Binary Cache基盤の設計**
-Workers・KV・D1・R2で一般的なNix cache serverを再構築する
+Workers・D1・R2で一般的なNix cache serverを再構築する
 
 ### キャッチー寄り
 
@@ -627,7 +625,7 @@ CloudflareエコシステムによるBinary Cache配布基盤の設計
 
 本構想は、NixOSの遅いビルドをCloudflare上のbinary cacheによって高速化するだけでなく、環境の即時再現性とrollback可能性を高めるための基盤である。
 
-GitHub Actionsを signed builder、R2を NAR / narinfo の正本かつ read path の終点、Workers Cache を配信キャッシュ、KV を quota 状態と任意の `nix-cache-info` コピーの保存先、D1を build履歴・latest pointer・rollback root・GC live set の control plane、WorkersをNix client向けgateway + 管理APIとして使う。narinfo は `Workers Cache(edge) → R2` で配信し、D1 は挟まない。
+GitHub Actions が署名とアップロードを担当し、Workers が配信と管理 API を提供する。R2 に配信データを置き、D1 で公開状態、世代、Quota を管理する。
 
 これにより、一般的なNix binary cache serverをCloudflare Nativeに再構築し、dotfilesやflakeで定義されたNixOS環境を、どこでも短時間で復元できるようにする。
 
@@ -638,19 +636,19 @@ build:
   GitHub Actions（new pathだけNARを生成し、narinfoを署名）
 
 narinfo read path:
-  Workers Cache(edge) → R2（D1 は挟まない・404 は短 TTL negative cache）
+  Workers Cache(edge) → R2（404 は短 TTL negative cache）
 
 nix-cache-info read path:
-  Workers Cache(edge) → KV → R2 → 既定値
+  Workers Cache(edge) → R2 → 既定値
 
 control plane:
-  D1（build履歴 / latest pointer / rollback root / GC live set）
+  D1（build履歴 / latest pointer / rollback root / GC live set / Quota）
 
 large blobs:
   Workers Cache(edge・full 200 のみ) → Worker → R2 streaming（HEAD / Range / ETag は自前実装）
 
 retention / GC:
-  D1 policy + R2 mark-and-sweep（削除順序は fixme.md）
+  D1 policy + R2 mark-and-sweep
 
 client:
   nixos-rebuild using substituters

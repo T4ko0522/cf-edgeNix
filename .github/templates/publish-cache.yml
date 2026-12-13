@@ -1,101 +1,244 @@
 name: publish-cache
 
 on:
+  push:
+    branches: [main, master]
   workflow_call:
     inputs:
       host:
-        description: "対象 host を 1 つだけ指定したい場合（空なら全 host）"
+        description: "公開するホスト名（空なら全ホスト）"
         required: false
         type: string
   workflow_dispatch:
     inputs:
       host:
-        description: "対象 host を 1 つだけ指定したい場合（空なら全 host）"
+        description: "公開するホスト名（空なら全ホスト）"
         required: false
         type: string
-
-concurrency:
-  group: publish-cache-${{ github.ref }}
-  cancel-in-progress: false
 
 permissions:
   contents: read
 
+concurrency:
+  group: publish-cache
+  cancel-in-progress: false
+
+env:
+  TOOLING_REF: f2c93c89351125834c24234b459e68b56087d338
+
 jobs:
-  publish:
+  targets:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
-    timeout-minutes: 120
-    environment: production
-
+    outputs:
+      hosts: ${{ steps.hosts.outputs.list }}
     steps:
-      - name: Checkout flake source (this repo)
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-
-      - name: Checkout cf-edgeNix (publish tooling)
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          repository: T4ko0522/cf-edgeNix
-          ref: main
-          path: .cf-edgenix
-
       - name: Resolve target hosts
         id: hosts
         env:
+          HOSTS: ${{ vars.PUBLISH_HOSTS }}
           REQUESTED: ${{ inputs.host }}
+        shell: bash
         run: |
-          if [ -z "$REQUESTED" ]; then
-            echo "list=host1 host2" >> "$GITHUB_OUTPUT"
-          else
-            case "$REQUESTED" in
-              host1|host2)
-                echo "list=$REQUESTED" >> "$GITHUB_OUTPUT"
-                ;;
-              *)
-                echo "unknown host: $REQUESTED" >&2
-                exit 1
-                ;;
-            esac
+          list=$(jq -cen --arg hosts "$HOSTS" --arg requested "$REQUESTED" '
+            ($hosts | [scan("[^[:space:]]+")]) as $all |
+            if ($all | length) == 0 or any($all[]; . == "." or . == ".." or (test("^[A-Za-z0-9._-]+$") | not))
+              then error("Set PUBLISH_HOSTS to space-separated configuration names")
+            elif ($all | unique | length) != ($all | length) then error("Duplicate host")
+            elif $requested == "" then $all
+            elif ($all | index($requested)) != null then [$requested]
+            else error("Unknown host") end
+          ')
+          printf 'list=%s\n' "$list" >> "$GITHUB_OUTPUT"
+
+  seed-cache:
+    name: Seed Nix build cache
+    needs: targets
+    if: vars.NIX_BUILD_TARGETS != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    continue-on-error: true
+    outputs:
+      key: ${{ steps.targets.outputs.key }}
+    env:
+      NIX_CONFIG: |
+        cores = 2
+        build-dir = /tmp
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - &setup-nix
+        name: Setup Nix
+        uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
+        with:
+          nix_conf: |
+            max-jobs = auto
+            extra-substituters = ${{ vars.NIX_EXTRA_SUBSTITUTERS }}
+            extra-trusted-public-keys = ${{ vars.NIX_EXTRA_TRUSTED_PUBLIC_KEYS }}
+
+      - name: Resolve build cache targets
+        id: targets
+        env:
+          REQUESTED: ${{ vars.NIX_BUILD_TARGETS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -r -a packages <<< "$(printf '%s' "$REQUESTED" | tr '[:space:]' ' ')"
+          targets="$RUNNER_TEMP/nix-build-cache-targets"
+          : > "$targets"
+          for package in "${packages[@]}"; do
+            if ! [[ "$package" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]]; then
+              printf 'invalid package name: %s\n' "$package" >&2
+              exit 1
+            fi
+            derivation=$(nix eval --raw ".#packages.x86_64-linux.\"$package\".drvPath")
+            printf '%s^out\n' "$derivation" >> "$targets"
+          done
+          sort -u -o "$targets" "$targets"
+          test -s "$targets"
+          digest=$(sha256sum "$targets")
+          printf 'key=nix-build-x86_64-linux-v1-%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Nix build cache
+        id: cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/nix-build-cache
+          key: ${{ steps.targets.outputs.key }}
+
+      - name: Checkout cache staging tool
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: T4ko0522/cf-edgeNix
+          ref: ${{ env.TOOLING_REF }}
+          path: .cf-edgenix
+          persist-credentials: false
+
+      - name: Build and stage selected outputs
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cache_dir="$RUNNER_TEMP/nix-build-cache"
+          outputs="$RUNNER_TEMP/nix-build-cache-outputs"
+          nix build --no-link --print-out-paths --stdin \
+            < "$RUNNER_TEMP/nix-build-cache-targets" | sort -u > "$outputs"
+          paths="$RUNNER_TEMP/nix-build-cache-paths"
+          {
+            cat "$outputs"
+            nix path-info --recursive --json --json-format 1 --sigs --stdin < "$outputs" |
+              jq -r 'to_entries[] | select((.value.signatures // []) | all(startswith("actions-nix-cache-"))) | .key'
+          } | sort -u > "$paths"
+          mkdir -p "$cache_dir"
+          printf 'StoreDir: /nix/store\nWantMassQuery: 1\nPriority: 10\n' > "$cache_dir/nix-cache-info"
+          key_file=$(mktemp "$RUNNER_TEMP/nix-build-cache-key.XXXXXX")
+          trap 'rm -f -- "$key_file"' EXIT
+          nix key generate-secret --key-name "actions-nix-cache-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" > "$key_file"
+          nix key convert-secret-to-public < "$key_file" > "$cache_dir/public-key"
+          bash .cf-edgenix/scripts/stage-new.sh "$paths" "$cache_dir" "$key_file" 3
+          rm -f -- "$cache_dir/.new-path-info.json"
+          size=$(du -sb -- "$cache_dir" | cut -f1)
+          if (( size > 2000000000 )); then
+            printf 'Build cache exceeds 2 GB: %s bytes\n' "$size" >&2
+            exit 1
           fi
 
-      - name: Install Nix
-        uses: cachix/install-nix-action@b4b293eae0b79aac8a161bb32925a5508c9cca93 # v31
+      - name: Save Nix build cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          extra_nix_config: |
-            experimental-features = nix-command flakes
-            substituters = https://nix.t4ko.pet https://vicinae.cachix.org https://cache.numtide.com https://codex-desktop-linux.cachix.org https://noctalia.cachix.org https://nix-community.cachix.org https://cache.nixos.org
-            trusted-public-keys = nix.t4ko.pet-1:0eRO18L1/5diWYWboKKPTejQGhGCHNITwELiUaX7Kps= vicinae.cachix.org-1:1kDrfienkGHPYbkpNj1mWTr7Fm1+zcenzgTizIcI3oc= niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g= codex-desktop-linux.cachix.org-1:nX/xy6AdK9hQE24A8ALGjkCKj2ObFmcnemiL5Cid4nk= noctalia.cachix.org-1:pCOR47nnMEo5thcxNDtzWpOxNFQsBRglJzxWPp3dkU4= nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=
-            accept-flake-config = true
+          path: ${{ runner.temp }}/nix-build-cache
+          key: ${{ steps.targets.outputs.key }}
 
-      - name: Show disk usage
+  publish:
+    name: Publish ${{ matrix.host }}
+    needs: [targets, seed-cache]
+    if: ${{ !cancelled() && needs.targets.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment: production
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        host: ${{ fromJSON(needs.targets.outputs.hosts) }}
+    env:
+      HOST: ${{ matrix.host }}
+      NIX_CONFIG: |
+        keep-going = true
+        cores = 2
+        build-dir = /tmp
+        extra-substituters = ${{ vars.SELF_CACHE_URL || vars.API_BASE_URL }}
+        extra-trusted-public-keys = ${{ vars.CACHE_PUBLIC_KEY }}
+
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Checkout cf-edgeNix
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: T4ko0522/cf-edgeNix
+          ref: ${{ env.TOOLING_REF }}
+          path: .cf-edgenix
+          persist-credentials: false
+
+      - name: Reclaim disk space and add 4 GiB swap
+        shell: bash
         run: |
-          df -h
-          sudo du -sh /nix/store || true
-          du -sh "$RUNNER_TEMP" || true
+          sudo rm -rf -- /usr/local/lib/android/sdk /usr/share/dotnet
+          swap_file="$RUNNER_TEMP/publish.swap"
+          sudo install -m 0600 /dev/null "$swap_file"
+          sudo dd if=/dev/zero of="$swap_file" bs=16M count=256 conv=fsync status=none
+          sudo mkswap "$swap_file"
+          sudo swapon "$swap_file"
+          df -h "$RUNNER_TEMP"
+          free -h
+
+      - *setup-nix
+
+      - name: Restore Nix build cache
+        id: build-cache
+        if: needs.seed-cache.outputs.key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/nix-build-cache
+          key: ${{ needs.seed-cache.outputs.key }}
+
+      # file:// はビルド専用。公開時の external 判定には渡さない。
+      - name: Evaluate and build host
+        shell: bash
+        env:
+          BUILD_CACHE_HIT: ${{ steps.build-cache.outputs.cache-hit }}
+        run: |
+          cache_dir="$RUNNER_TEMP/nix-build-cache"
+          if [[ "$BUILD_CACHE_HIT" == true && -s "$cache_dir/public-key" ]]; then
+            key=$(< "$cache_dir/public-key")
+            if [[ "$key" =~ ^actions-nix-cache-[0-9]+-[0-9]+:[A-Za-z0-9+/]{43}=$ ]]; then
+              export NIX_CONFIG="$NIX_CONFIG
+          extra-substituters = file://$cache_dir
+          extra-trusted-public-keys = $key"
+            fi
+          fi
+          drv=$(nix eval --raw ".#nixosConfigurations.\"$HOST\".config.system.build.toplevel.drvPath")
+          nix build --out-link "$RUNNER_TEMP/publish-system" "$drv^out"
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
         with:
           bun-version: "1.3.14"
 
-      - name: Cache Bun install
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('.cf-edgenix/bun.lock', '.cf-edgenix/bun.lockb', '.cf-edgenix/package.json') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
-
-      - name: Install cf-edgeNix deps
-        working-directory: .cf-edgenix
-        run: bun install --frozen-lockfile
-
-      - name: Build, sign & publish
+      - name: Sign and publish host
+        shell: bash
         env:
-          HOSTS: ${{ steps.hosts.outputs.list }}
-          CACHE_DIR: ${{ runner.temp }}/cf-edgenix-cache
           CACHE_PRIVATE_KEY: ${{ secrets.CACHE_PRIVATE_KEY }}
           API_BASE_URL: ${{ vars.API_BASE_URL }}
-          SELF_CACHE_URL: ${{ vars.SELF_CACHE_URL || 'https://nix.t4ko.pet' }}
+          SELF_CACHE_URL: ${{ vars.SELF_CACHE_URL || vars.API_BASE_URL }}
           ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
           R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME }}
           GIT_REV: ${{ github.sha }}
@@ -104,7 +247,7 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
+          CACHE_DIR=$(mktemp -d "$RUNNER_TEMP/cf-edgenix-cache.XXXXXX")
+          export CACHE_DIR
           trap 'rm -rf -- "$CACHE_DIR"' EXIT
-          mkdir -p "$CACHE_DIR"
-          read -r -a hosts <<< "$HOSTS"
-          bash .cf-edgenix/scripts/publish.sh "${hosts[@]}"
+          bash .cf-edgenix/scripts/publish.sh

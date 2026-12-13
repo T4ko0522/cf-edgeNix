@@ -5,9 +5,7 @@
 export interface Env {
   /** NAR / narinfo の正本（source of truth）。read path の終点。 */
   NAR_BUCKET: R2Bucket;
-  /** quota 状態と世代カウンタ、任意の nix-cache-info コピー。 */
-  META_KV: KVNamespace;
-  /** control plane（build履歴 / latest / rollback root / GC live set）。 */
+  /** control plane（quota / build履歴 / latest / rollback root / GC live set）。 */
   CONTROL_DB: D1Database;
 
   /** nix-cache-info の Priority 値（文字列）。 */

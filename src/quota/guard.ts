@@ -1,7 +1,7 @@
 import type { Env } from "../types";
 import { getQuotaSnapshot } from "./state";
 
-export async function checkReadPathAllowed(env: Env): Promise<
+export async function checkReadPathAllowed(env: Pick<Env, "CONTROL_DB">): Promise<
   | { ok: true }
   | { ok: false; response: Response }
 > {

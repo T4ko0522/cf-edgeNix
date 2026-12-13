@@ -1,20 +1,6 @@
-export type QuotaState = "ok" | "warn" | "killed";
+import type { z } from "zod";
+import type { QuotaMetricSchema, QuotaSnapshotSchema, QuotaStateSchema } from "./schema";
 
-export type QuotaMetric = {
-  value: number;
-  limit: number;
-  ratio: number;
-};
-
-export type QuotaSnapshot = {
-  state: QuotaState;
-  month: string;
-  checkedAt: number;
-  metrics: {
-    storageBytes: QuotaMetric;
-    classAOperations: QuotaMetric;
-    classBOperations: QuotaMetric;
-  };
-  reason?: string;
-  consecutiveFetchFailures?: number;
-};
+export type QuotaState = z.infer<typeof QuotaStateSchema>;
+export type QuotaMetric = z.infer<typeof QuotaMetricSchema>;
+export type QuotaSnapshot = z.infer<typeof QuotaSnapshotSchema>;

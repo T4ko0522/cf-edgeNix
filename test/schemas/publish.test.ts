@@ -1,7 +1,7 @@
 /**
  * test/schemas/publish.test.ts
  *
- * src/schemas/publish.ts の zod schema 境界値テスト。
+ * src/publish/schema.ts の zod schema 境界値テスト。
  * narSize/fileSize/narHash/compression 等の不正値を確認する。
  * 受入条件: B4/F1/G6
  */
@@ -13,7 +13,7 @@ import {
   PublishStartRequestSchema,
   PublishIngestRequestSchema,
   PublishFinalizeRequestSchema,
-} from "../../src/schemas/publish";
+} from "../../src/publish/schema";
 
 // ─── サンプルフィクスチャ ─────────────────────────────────────────────────────
 
