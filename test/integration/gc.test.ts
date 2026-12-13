@@ -9,10 +9,11 @@
  */
 import { beforeEach, describe, expect, test } from "vitest";
 import { env } from "cloudflare:test";
-import { apiApp } from "../../src/api/app";
-import { getDb } from "../../src/db/client";
-import { computeLiveSet } from "../../src/db/queries";
-import { handleNarinfo } from "../../src/handlers/narinfo";
+import { apiApp } from "../../src/http/app";
+import { getDb } from "../../src/infrastructure/db/client";
+import { planGc } from "../../src/gc/plan";
+import { computeLiveSet } from "../../src/gc/plan";
+import { handleNarinfo } from "../../src/delivery/narinfo";
 import type { Env } from "../../src/types";
 
 // ─── ヘルパ ─────────────────────────────────────────────────────────────────
@@ -1193,10 +1194,8 @@ describe("POST /api/gc/execute", () => {
     expect(await countRows(db1, "store_paths", "store_hash", deadHash)).toBe(1);
   });
 
-  test("phase=narinfo: R2 narinfo を削除し旧 KV には触れない", async () => {
+  test("phase=narinfo: R2 narinfo を削除し NAR は保持する", async () => {
     const eenv = authedEnv();
-    const deadKvNarinfoKey = `narinfo:${deadHash}`;
-    await eenv.META_KV.put(deadKvNarinfoKey, `StorePath: /nix/store/${deadHash}-dead`);
     const db1 = (env as unknown as Env).CONTROL_DB;
     await insertDeadStorePath(db1);
     await putDeadObjects(eenv);
@@ -1216,8 +1215,6 @@ describe("POST /api/gc/execute", () => {
       d1_build_closure: 0,
       d1_builds_pruned: 0,
     });
-    expect(await eenv.META_KV.get(deadKvNarinfoKey, "text"))
-      .toBe(`StorePath: /nix/store/${deadHash}-dead`);
     expect(await eenv.NAR_BUCKET.get(deadNarinfoKey)).toBeNull();
     expect(await eenv.NAR_BUCKET.get(deadNarKey)).not.toBeNull();
     expect(await countRows(db1, "store_paths", "store_hash", deadHash)).toBe(1);
@@ -1590,5 +1587,21 @@ describe("POST /api/gc/execute", () => {
     );
     expect(res.status).toBe(200);
     expect(await countRows(db1, "gc_marks", "nar_key", deadNarKey)).toBe(1);
+  });
+});
+
+
+describe("GC candidate page", () => {
+  test("候補数を返しながら取得件数を制限する", async () => {
+    const db1 = (env as unknown as Env).CONTROL_DB;
+    await applyMigrations(db1);
+    await cleanupTables(db1);
+    for (const suffix of ["a", "b", "c"]) {
+      await db1.prepare("INSERT INTO nar_files (file_hash, nar_key, file_size, compression, created_at) VALUES (?, ?, 1, 'zstd', 0)")
+        .bind(suffix, `nar/${suffix}.nar.zst`).run();
+    }
+    const page = await planGc(getDb(authedEnv()), "narinfo", 2);
+    expect(page).toEqual({ total: 3, narKeys: ["nar/a.nar.zst", "nar/b.nar.zst"] });
+    await cleanupTables(db1);
   });
 });

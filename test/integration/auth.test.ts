@@ -9,7 +9,7 @@
  */
 import { beforeEach, describe, expect, test } from "vitest";
 import { env } from "cloudflare:test";
-import { apiApp } from "../../src/api/app";
+import { apiApp } from "../../src/http/app";
 import type { Env } from "../../src/types";
 
 // ─── ヘルパ ─────────────────────────────────────────────────────────────────

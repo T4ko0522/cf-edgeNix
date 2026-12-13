@@ -3,7 +3,7 @@ import type { Config } from "drizzle-kit";
 export default {
   dialect: "sqlite",
   driver: "d1-http",
-  schema: "./src/db/schema.ts",
+  schema: "./src/infrastructure/db/schema.ts",
   out: "./drizzle",
   dbCredentials: {
     accountId: process.env["CLOUDFLARE_ACCOUNT_ID"] ?? "",

@@ -5,7 +5,6 @@ import { classifyActionType, fetchR2Usage } from "../../src/quota/analytics";
 function makeEnv(): Env {
   return {
     NAR_BUCKET: {} as R2Bucket,
-    META_KV: {} as KVNamespace,
     CONTROL_DB: {} as D1Database,
     CF_ACCOUNT_ID: "account-id",
     CF_ANALYTICS_TOKEN: "token",

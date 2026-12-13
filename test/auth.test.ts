@@ -10,7 +10,7 @@ import {
   validateBuildId,
   validateHost,
   validateStoreHash,
-} from "../src/auth";
+} from "../src/http/auth";
 
 // ─── checkAdminAuth ──────────────────────────────────────────────────────────
 

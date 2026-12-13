@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { Env } from "../../src/types";
+import { quotaDatabase } from "./database";
 import { fetchR2Usage } from "../../src/quota/analytics";
 import { runQuotaCheck } from "../../src/quota/cron";
 import { __resetForTest } from "../../src/quota/state";
 import type { QuotaSnapshot } from "../../src/quota/types";
-import { QUOTA_STATE_KV_KEY } from "../../src/storage/keys";
 
 vi.mock("../../src/quota/analytics", () => ({
   fetchR2Usage: vi.fn(),
@@ -26,32 +25,9 @@ function snapshot(overrides: Partial<QuotaSnapshot> = {}): QuotaSnapshot {
   };
 }
 
-function makeEnv(initial: QuotaSnapshot | null): {
-  env: Env;
-  put: ReturnType<typeof vi.fn>;
-  stored: () => QuotaSnapshot | null;
-} {
-  const kvStore = new Map<string, string>();
-  if (initial !== null) kvStore.set(QUOTA_STATE_KV_KEY, JSON.stringify(initial));
-
-  const put = vi.fn(async (key: string, val: string) => {
-    kvStore.set(key, val);
-  });
-  return {
-    env: {
-      NAR_BUCKET: {} as R2Bucket,
-      META_KV: {
-        get: vi.fn(async (key: string) => kvStore.get(key) ?? null),
-        put,
-      } as unknown as KVNamespace,
-      CONTROL_DB: {} as D1Database,
-    },
-    put,
-    stored: () => {
-      const val = kvStore.get(QUOTA_STATE_KV_KEY);
-      return val === undefined ? null : JSON.parse(val) as QuotaSnapshot;
-    },
-  };
+function makeEnv(initial: QuotaSnapshot | null) {
+  const db = quotaDatabase(initial);
+  return { ...db, put: db.run };
 }
 
 beforeEach(() => {

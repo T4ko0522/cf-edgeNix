@@ -1,62 +1,62 @@
 import type { Env } from "../types";
-import { QuotaSnapshotSchema } from "../schemas/quota";
-import { QUOTA_STATE_KV_KEY, QUOTA_EPOCH_KV_KEY } from "../storage/keys";
+import { QuotaSnapshotSchema } from "./schema";
 import { R2_FREE_TIER } from "./limits";
 import type { QuotaSnapshot } from "./types";
 
-let l0: { snapshot: QuotaSnapshot | null; epoch: number } | null = null;
+type QuotaEnv = Pick<Env, "CONTROL_DB">;
+type CacheEntry = {
+  cached?: { snapshot: QuotaSnapshot | null; expiresAt: number };
+  pending?: Promise<QuotaSnapshot | null>;
+};
+const CACHE_TTL_MS = 60_000;
+let cache = new WeakMap<D1Database, CacheEntry>();
 
-async function readEpoch(env: Env): Promise<number> {
-  const raw = await env.META_KV.get(QUOTA_EPOCH_KV_KEY, "text");
-  if (raw === null) return 0;
-  const n = Number(raw);
-  return Number.isFinite(n) ? n : 0;
-}
-
-export async function getQuotaSnapshot(env: Env): Promise<QuotaSnapshot | null> {
-  const remoteEpoch = await readEpoch(env);
-  if (l0 && l0.epoch === remoteEpoch) return l0.snapshot;
-
-  const raw = await env.META_KV.get(QUOTA_STATE_KV_KEY, "text");
-  if (raw === null) {
-    l0 = { snapshot: null, epoch: remoteEpoch };
-    return null;
+/** D1 を正本とし、isolate ごとに最大60秒状態を保持する。 */
+export async function getQuotaSnapshot(env: QuotaEnv): Promise<QuotaSnapshot | null> {
+  const db = env.CONTROL_DB;
+  let entry = cache.get(db);
+  if (!entry) {
+    entry = {};
+    cache.set(db, entry);
   }
+  if (entry.cached && Date.now() < entry.cached.expiresAt) return entry.cached.snapshot;
+  if (entry.pending) return entry.pending;
 
-  let parsed: unknown;
+  const current = entry;
+  const pending = (async () => {
+    const row = await db.prepare("SELECT snapshot FROM quota_state WHERE id = 1")
+      .first<{ snapshot: string }>();
+    const snapshot = row === null ? null : QuotaSnapshotSchema.parse(JSON.parse(row.snapshot));
+    // 書き込み後に古い読み取りが完了しても、新しい状態を上書きしない。
+    if (cache.get(db) === current) {
+      current.cached = { snapshot, expiresAt: Date.now() + CACHE_TTL_MS };
+    }
+    return snapshot;
+  })();
+  current.pending = pending;
   try {
-    parsed = JSON.parse(raw);
-  } catch (err) {
-    console.warn("[quota] snapshot JSON parse failed:", err);
-    return null;
+    return await pending;
+  } finally {
+    current.pending = undefined;
   }
-
-  const result = QuotaSnapshotSchema.safeParse(parsed);
-  if (!result.success) {
-    console.warn("[quota] snapshot schema validation failed:", result.error);
-    return null;
-  }
-
-  const snapshot = result.data;
-  l0 = { snapshot, epoch: remoteEpoch };
-  return snapshot;
 }
 
-export async function setQuotaSnapshot(env: Env, snapshot: QuotaSnapshot): Promise<void> {
-  const nextEpoch = (await readEpoch(env)) + 1;
-  // state → epoch の順で直列書き込み。逆順だと reader が新 epoch + 旧 state を
-  // L0 にキャッシュし、次の epoch 更新まで回復しない stale を生む。
-  await env.META_KV.put(QUOTA_STATE_KV_KEY, JSON.stringify(snapshot));
-  await env.META_KV.put(QUOTA_EPOCH_KV_KEY, String(nextEpoch));
-  l0 = { snapshot, epoch: nextEpoch };
+export async function setQuotaSnapshot(env: QuotaEnv, snapshot: QuotaSnapshot): Promise<void> {
+  const validated = QuotaSnapshotSchema.parse(snapshot);
+  await env.CONTROL_DB.prepare(
+    "INSERT INTO quota_state (id, snapshot) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET snapshot = excluded.snapshot",
+  ).bind(JSON.stringify(validated)).run();
+  cache.set(env.CONTROL_DB, {
+    cached: { snapshot: validated, expiresAt: Date.now() + CACHE_TTL_MS },
+  });
 }
 
-export async function clearQuotaSnapshot(env: Env): Promise<void> {
+export async function clearQuotaSnapshot(env: QuotaEnv): Promise<void> {
   await setQuotaSnapshot(env, okSnapshot(new Date()));
 }
 
 export function __resetForTest(): void {
-  l0 = null;
+  cache = new WeakMap();
 }
 
 function okSnapshot(now: Date): QuotaSnapshot {

@@ -5,8 +5,8 @@
  * 受入条件: C2（bytes=start-end の 206）/ C3（suffix / 416 / フォールバック）
  */
 import { describe, expect, test } from "vitest";
-import { parseSingleRange } from "../../src/handlers/nar";
-import type { ParsedRange } from "../../src/handlers/nar";
+import { parseSingleRange } from "../../src/delivery/range";
+import type { ParsedRange } from "../../src/delivery/range";
 
 // ─── ヘルパ型 ────────────────────────────────────────────────────────────────
 

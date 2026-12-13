@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import worker from "../../src/index";
 import { __resetForTest } from "../../src/quota/state";
-import type { Env } from "../../src/types";
-import { QUOTA_EPOCH_KV_KEY, QUOTA_STATE_KV_KEY } from "../../src/storage/keys";
+import { quotaDatabase } from "./database";
+import type { QuotaSnapshot } from "../../src/quota/types";
 
-function makeKilledEnv(): Env {
-  const killedSnapshot = {
+function makeKilledEnv() {
+  const killedSnapshot: QuotaSnapshot = {
     state: "killed",
     month: "2026-06",
     checkedAt: 1_719_273_600,
@@ -15,17 +15,7 @@ function makeKilledEnv(): Env {
       classBOperations: { value: 0, limit: 10_000_000, ratio: 0 },
     },
   };
-  const kvStore = new Map<string, string>();
-  kvStore.set(QUOTA_STATE_KV_KEY, JSON.stringify(killedSnapshot));
-  kvStore.set(QUOTA_EPOCH_KV_KEY, "1");
-
-  return {
-    NAR_BUCKET: {} as R2Bucket,
-    META_KV: {
-      get: vi.fn(async (key: string) => kvStore.get(key) ?? null),
-    } as unknown as KVNamespace,
-    CONTROL_DB: {} as D1Database,
-  };
+  return quotaDatabase(killedSnapshot).env;
 }
 
 afterEach(() => {
@@ -47,6 +37,6 @@ describe("Worker read path quota guard", () => {
 
     expect(res.status).toBe(404);
     expect(await res.text()).toBe("not found\n");
-    expect(env.META_KV.get).not.toHaveBeenCalled();
+    expect(env.CONTROL_DB.prepare).not.toHaveBeenCalled();
   });
 });

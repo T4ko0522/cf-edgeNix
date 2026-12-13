@@ -10,9 +10,10 @@ import { beforeEach, describe, expect, test } from "vitest";
 import { env } from "cloudflare:test";
 import { drizzle } from "drizzle-orm/d1";
 import { eq } from "drizzle-orm";
-import { apiApp } from "../../src/api/app";
-import * as schema from "../../src/db/schema";
+import { apiApp } from "../../src/http/app";
+import * as schema from "../../src/infrastructure/db/schema";
 import type { Env } from "../../src/types";
+import { publishBuild } from "../../src/publish/finalize";
 
 // ─── ヘルパ ─────────────────────────────────────────────────────────────────
 
@@ -246,7 +247,7 @@ describe("publish 基本フロー（G1/G2/A3）", () => {
     );
 
     const db = getDb();
-    const { getLatestBuild } = await import("../../src/db/queries");
+    const { getLatestBuild } = await import("../../src/builds/queries");
     const latest = await getLatestBuild(db, HOST);
     // staging build があるが latest は published のみ → null
     expect(latest).toBeNull();
@@ -304,7 +305,7 @@ describe("publish 基本フロー（G1/G2/A3）", () => {
     );
 
     const db = getDb();
-    const { getLatestBuild } = await import("../../src/db/queries");
+    const { getLatestBuild } = await import("../../src/builds/queries");
     const latest = await getLatestBuild(db, HOST);
     expect(latest).not.toBeNull();
     expect(latest!.id).toBe(BUILD_ID);
@@ -689,4 +690,58 @@ describe("入力検証（B4）", () => {
     );
     expect(res.status).toBe(400);
   });
+});
+
+describe("publish 公開条件", () => {
+  test.each(["host", "system", "gitRev", "flakeLockHash", "toplevelStorePath"] as const)(
+    "build と %s が異なる manifest は公開せず409を返す",
+    async (field) => {
+      const eenv = authedEnv();
+      await apiApp.fetch(makeReq("/api/publish/start", { body: startBody }), eenv);
+      await apiApp.fetch(makeReq(`/api/publish/${BUILD_ID}/ingest`, { body: ingestBody }), eenv);
+      const manifest = { ...finalizeBody.manifest, [field]: startBody.build[field] + "-different" };
+      const response = await apiApp.fetch(
+        makeReq(`/api/publish/${BUILD_ID}/finalize`, { body: { manifest } }), eenv,
+      );
+      expect(response.status).toBe(409);
+      const build = await eenv.CONTROL_DB.prepare("SELECT status FROM builds WHERE id = ?")
+        .bind(BUILD_ID).first<{ status: string }>();
+      expect(build?.status).toBe("staging");
+      const storedManifest = await eenv.CONTROL_DB.prepare("SELECT * FROM build_manifests WHERE build_id = ?")
+        .bind(BUILD_ID).first();
+      expect(storedManifest).toBeNull();
+    },
+  );
+});
+
+test("公開確定の再送は同じ公開時刻を返し、キャッシュ無効化を再試行する", async () => {
+  const eenv = authedEnv();
+  await apiApp.fetch(makeReq("/api/publish/start", { body: startBody }), eenv);
+  await apiApp.fetch(makeReq(`/api/publish/${BUILD_ID}/ingest`, { body: ingestBody }), eenv);
+  const tasks: Promise<unknown>[] = [];
+  const purges: string[][] = [];
+  const publishedStates: Array<string | undefined> = [];
+  const cache = {
+    purger: {
+      async purge({ tags }: { tags: string[] }) {
+        const row = await eenv.CONTROL_DB.prepare("SELECT status FROM builds WHERE id = ?")
+          .bind(BUILD_ID).first<{ status: string }>();
+        publishedStates.push(row?.status);
+        purges.push(tags);
+        return { success: purges.length > 1 };
+      },
+    },
+    waitUntil: (task: Promise<unknown>) => { tasks.push(task); },
+  };
+  const first = await publishBuild(getDb(), BUILD_ID, finalizeBody.manifest, cache);
+  await Promise.all(tasks);
+  const second = await publishBuild(getDb(), BUILD_ID, finalizeBody.manifest, cache);
+  await Promise.all(tasks);
+  expect(second).toEqual(first);
+  expect(purges).toHaveLength(2);
+  expect(publishedStates).toEqual(["published", "published"]);
+  expect(purges[0]).toEqual(expect.arrayContaining([
+    `narinfo:${HASH1}`, `nar:${HASH1}.nar.zst`,
+    `narinfo:${HASH2}`, `nar:${HASH2}.nar.zst`,
+  ]));
 });

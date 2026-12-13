@@ -9,7 +9,7 @@
  */
 import { describe, expect, test } from "vitest";
 import { env } from "cloudflare:test";
-import { apiApp } from "../../src/api/app";
+import { apiApp } from "../../src/http/app";
 import type { Env } from "../../src/types";
 
 describe("pool-workers 疎通", () => {
@@ -21,11 +21,6 @@ describe("pool-workers 疎通", () => {
   test("NAR_BUCKET binding が存在する", () => {
     const typedEnv = env as unknown as Env;
     expect(typedEnv.NAR_BUCKET).toBeDefined();
-  });
-
-  test("META_KV binding が存在する", () => {
-    const typedEnv = env as unknown as Env;
-    expect(typedEnv.META_KV).toBeDefined();
   });
 });
 

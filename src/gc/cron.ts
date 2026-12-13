@@ -1,51 +1,25 @@
 import type { Env } from "../types";
-import { apiApp } from "../api/app";
+import { executeGc } from "./execute";
+import type { GcExecuteRequest } from "../schemas/api";
 
-type InternalFetch = (
-  request: Request,
+type GcExecutor = (
   env: Env,
   ctx: ExecutionContext,
-) => Promise<Response>;
+  options: GcExecuteRequest,
+) => Promise<{ processed: number; dead_remaining: number }>;
 
-const defaultInternalFetch: InternalFetch = async (request, env, ctx) =>
-  apiApp.fetch(request, env, ctx);
-
-/**
- * 前回までにgraceを満たしたNARを削除してから、新しいdead narinfoを非公開化する。
- * 各phaseはAPI上限の10件に留め、hourly cronごとの処理量を予測可能にする。
- */
+/** grace 済み NAR を削除してから、新しい dead narinfo を非公開化する。 */
 export async function runScheduledGc(
   env: Env,
   ctx: ExecutionContext,
-  internalFetch: InternalFetch = defaultInternalFetch,
+  execute: GcExecutor = executeGc,
 ): Promise<void> {
   if (!env.ADMIN_TOKEN) {
     console.warn("[gc] ADMIN_TOKEN not set; skipping scheduled GC");
     return;
   }
-
   for (const phase of ["nar", "narinfo"] as const) {
-    const response = await internalFetch(
-      new Request("https://internal.cf-edgenix/api/gc/execute", {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${env.ADMIN_TOKEN}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ phase, max_deletes: 10 }),
-      }),
-      env,
-      ctx,
-    );
-    if (!response.ok) {
-      throw new Error(`scheduled GC ${phase} failed: ${response.status}`);
-    }
-    const result = await response.json() as {
-      processed?: number;
-      dead_remaining?: number;
-    };
-    console.log(
-      `[gc] phase=${phase} processed=${result.processed ?? 0} remaining=${result.dead_remaining ?? 0}`,
-    );
+    const result = await execute(env, ctx, { phase, max_deletes: 10, dry_run: false });
+    console.log(`[gc] phase=${phase} processed=${result.processed} remaining=${result.dead_remaining}`);
   }
 }

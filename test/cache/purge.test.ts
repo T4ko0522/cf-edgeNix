@@ -1,12 +1,12 @@
 /**
  * test/cache/purge.test.ts
  *
- * Workers Cache タグ purge ヘルパ（src/cache/purge.ts）の unit テスト。
+ * Workers Cache タグ purge ヘルパ（src/infrastructure/purge.ts）の unit テスト。
  * - purgerFrom: ExecutionContext からの feature-detect（非対応環境では null）
  * - purgeTags: chunk 分割・非対応時 0・失敗時も継続する best-effort 動作
  */
 import { describe, expect, test } from "vitest";
-import { purgerFrom, purgeTags, type TagPurger } from "../../src/cache/purge";
+import { purgerFrom, purgeTags, type TagPurger } from "../../src/infrastructure/purge";
 
 function makePurger(calls: string[][], opts?: { failOnChunk?: number; successFalseOnChunk?: number }) {
   let n = 0;

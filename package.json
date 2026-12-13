@@ -2,7 +2,7 @@
   "name": "cf-edgenix",
   "version": "0.0.0",
   "private": true,
-  "description": "Cloudflare-native Nix binary cache (Workers + R2 + KV + D1)",
+  "description": "Cloudflare-native Nix binary cache (Workers + R2 + D1)",
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
