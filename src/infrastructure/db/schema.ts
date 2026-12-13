@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { check, index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { check, index, integer, primaryKey, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const builds = sqliteTable(
   "builds",
@@ -110,3 +110,25 @@ export const quotaState = sqliteTable("quota_state", {
   id: integer("id").primaryKey(),
   snapshot: text("snapshot").notNull(),
 }, (t) => [check("quota_state_singleton", sql`${t.id} = 1`)]);
+
+export const accessCells = sqliteTable("access_cells", {
+  hourBucket: integer("hour_bucket").notNull(),
+  rowIdx: integer("row_idx").notNull(),
+  colIdx: integer("col_idx").notNull(),
+  weightedHits: real("weighted_hits").notNull(),
+  lastSeen: integer("last_seen").notNull(),
+}, (t) => [primaryKey({ columns: [t.hourBucket, t.rowIdx, t.colIdx] })]);
+
+export const gcEvictions = sqliteTable("gc_evictions", {
+  buildId: text("build_id").primaryKey(),
+  createdAt: integer("created_at").notNull(),
+});
+
+export const gcState = sqliteTable("gc_state", {
+  id: integer("id").primaryKey(),
+  pressure: integer("pressure").notNull().default(0),
+  lastRunMs: integer("last_run_ms").notNull().default(0),
+  lastObservedMs: integer("last_observed_ms").notNull().default(0),
+  lastPlannedMs: integer("last_planned_ms").notNull().default(0),
+  lastDeleteMs: integer("last_delete_ms").notNull().default(0),
+}, (t) => [check("gc_state_singleton", sql`${t.id} = 1`)]);

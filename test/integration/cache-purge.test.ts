@@ -73,6 +73,7 @@ const DEAD_NAR_KEY = `nar/${DEAD_NAR_FILE}`;
 
 async function applyMigrations(db1: D1Database) {
   const stmts = [
+    `CREATE TABLE IF NOT EXISTS gc_evictions (build_id TEXT PRIMARY KEY, created_at INTEGER NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS \`build_closure\` (\`build_id\` text NOT NULL, \`store_hash\` text NOT NULL, \`nar_key\` text, PRIMARY KEY(\`build_id\`, \`store_hash\`))`,
     `CREATE TABLE IF NOT EXISTS \`build_manifests\` (\`build_id\` text PRIMARY KEY NOT NULL, \`host\` text NOT NULL, \`system\` text NOT NULL, \`git_rev\` text NOT NULL, \`flake_lock_hash\` text NOT NULL, \`toplevel_store_path\` text NOT NULL, \`closure_json_key\` text NOT NULL, \`manifest_key\` text NOT NULL, \`manifest_hash\` text NOT NULL, \`created_at\` integer NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS \`builds\` (\`id\` text PRIMARY KEY NOT NULL, \`host\` text NOT NULL, \`system\` text NOT NULL, \`git_rev\` text NOT NULL, \`flake_lock_hash\` text NOT NULL, \`toplevel_store_path\` text NOT NULL, \`status\` text DEFAULT 'staging' NOT NULL, \`retention_class\` text, \`restorable\` integer DEFAULT 0 NOT NULL, \`created_at\` integer NOT NULL, \`published_at\` integer)`,
@@ -89,6 +90,7 @@ async function applyMigrations(db1: D1Database) {
 
 async function cleanupTables(db1: D1Database) {
   for (const table of [
+    "gc_evictions",
     "build_closure",
     "build_manifests",
     "nar_files",

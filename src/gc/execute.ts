@@ -14,10 +14,10 @@ import {
 import { deleteObjects, getText } from "../infrastructure/r2";
 import { purgeTags, purgerFrom } from "../infrastructure/purge";
 
-export async function executeGc(env: Pick<Env, "CONTROL_DB" | "NAR_BUCKET">, ctx: unknown, body: GcExecuteRequest): Promise<GcExecuteResponse> {
+export async function executeGc(env: Pick<Env, "CONTROL_DB" | "NAR_BUCKET">, ctx: unknown, body: GcExecuteRequest, pressure = false): Promise<GcExecuteResponse> {
   const db = getDb(env);
 
-  const plan = await planGc(db, body.phase, body.max_deletes);
+  const plan = await planGc(db, body.phase, body.max_deletes, pressure);
   const deadTotal = plan.total;
   const targetNarKeys = plan.narKeys;
   // dead = store_paths が指す dead な narKey / orphan = ingest upsert で
