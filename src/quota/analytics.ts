@@ -52,6 +52,7 @@ const FREE_ACTIONS = new Set([
 
 type Usage = {
   storageBytes: number;
+  storageObservedAt?: number;
   classAOperations: number;
   classBOperations: number;
 };
@@ -137,7 +138,9 @@ export async function fetchR2Usage(env: Env, now: Date): Promise<Usage> {
   // R2 課金は GB-month 月平均だが、kill-switch 目的では「現在 R2 に載っている量」で
   // 10GB 超過を防ぐ近似 guard として割り切る。直近 STORAGE_LOOKBACK_HOURS 内の
   // 最新スナップショット 1 件の payloadSize を採用 (月内ピークは引きずらない)。
-  const storageBytes = account.r2StorageAdaptiveGroups?.[0]?.max?.payloadSize ?? 0;
+  const storage = account.r2StorageAdaptiveGroups?.[0];
+  const storageBytes = storage?.max?.payloadSize ?? 0;
+  const observedAt = Date.parse(storage?.dimensions?.datetime ?? "");
   let classAOperations = 0;
   let classBOperations = 0;
 
@@ -151,7 +154,10 @@ export async function fetchR2Usage(env: Env, now: Date): Promise<Usage> {
     if (actionClass === "B") classBOperations += requests;
   }
 
-  return { storageBytes, classAOperations, classBOperations };
+  const usage = { storageBytes, classAOperations, classBOperations };
+  return storage?.max?.payloadSize != null && Number.isFinite(observedAt)
+    ? { ...usage, storageObservedAt: observedAt }
+    : usage;
 }
 
 function monthStartUtc(now: Date): Date {

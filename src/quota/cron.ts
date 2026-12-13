@@ -1,10 +1,11 @@
+import type { StorageSample } from "../capacity/policy";
 import type { Env } from "../types";
 import { evaluate } from "./evaluate";
 import { fetchR2Usage } from "./analytics";
 import { currentMonthUtc } from "./guard";
 import { getQuotaSnapshot, setQuotaSnapshot } from "./state";
 
-export async function runQuotaCheck(env: Env, _ctx: ExecutionContext, now: Date): Promise<void> {
+export async function runQuotaCheck(env: Env, _ctx: ExecutionContext, now: Date): Promise<StorageSample | undefined> {
   let raw;
   try {
     raw = await fetchR2Usage(env, now);
@@ -32,5 +33,8 @@ export async function runQuotaCheck(env: Env, _ctx: ExecutionContext, now: Date)
 
   if (prev?.state !== next.state) {
     console.info("[quota] state transition:", prev?.state, "->", next.state);
+  }
+  if (raw.storageObservedAt !== undefined) {
+    return { bytes: raw.storageBytes, observedAt: raw.storageObservedAt };
   }
 }
