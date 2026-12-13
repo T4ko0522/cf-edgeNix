@@ -208,9 +208,19 @@ batchの一部だけがfinalize後に失敗した場合、完了済みbuildへ�
 
 ## 過去世代を GC する
 
-GC は host ごとの最新 3 published 世代、pin、rollback root、作成から 24 時間以内の staging build を保持する。世代ごとの `build_closure.nar_key` は owned path のみを持ち、external path はGC対象に入らない。同じ store hash の NAR が世代間で変化しても個別に判定する。
+通常は host ごとに最新 5 世代のうち、保持を解除していない世代を残す。容量が逼迫しても最新 2 件の published build、pin、rollback root、作成から 24 時間以内の staging build は保護する。GC 対象は自前の NAR のみで、external path は含まない。
 
-Workerのhourly Cron Trigger（毎時17分）は、前回までに1時間のgraceを満たしたNARを `phase: nar` で最大10件削除してから、新しいdead候補のnarinfoを `phase: narinfo` で最大10件非公開化する。物理削除を先にすることで、直前のhourly実行で付けたtombstoneを回収し、その後に次回対象を作る。API自身がlive-set再検証とgraceを強制する。`ADMIN_TOKEN` が未設定ならscheduled GCは安全にskipする。
+| R2 使用量 | GC 間隔 | 保持方針 |
+| --- | --- | --- |
+| 通常 | 60 分 | 5 世代 |
+| 80% 以上で開始し、70% 以下で終了 | 15 分 | 70% を目標に古い世代から保持を解除 |
+| 90% 以上 | 5 分 | 同上 |
+
+既に削除予定の容量を差し引き、共有 NAR は最後の保持参照が外れる場合に一度だけ計上する。解除する世代数が同じなら、最近のアクセス、頻度、参照 build 数から推定した損失が小さい組み合わせを優先する。解除結果は D1 に残り、使用量が下がっても自動復元しない。観測値が欠けている場合や 1 時間より古い場合は通常の間隔で GC を続け、追加の保持解除を行わない。
+
+Worker に届いた GET のうち NAR 全体は 10%、Range の 206 と narinfo は 1% を抽出する。D1 に時間別の Count-Min Sketch を 7 日分保持し、抽出率を補正した頻度を 24 時間ごとに半減する。エッジヒットや未送信のサンプルは含まれない。D1 の読み書き量は記録するセル数に依存する。
+
+定期 GC には `ADMIN_TOKEN` が必要。毎回、非公開化から 1 時間以上経過した NAR を再検証して最大 10 件削除し、次に最大 10 件の NAR に対応する narinfo を非公開化する。保護対象と猶予期間があるため、目標容量への到達は保証されない。ログに `capacity planning limit exceeded` が出た場合は、集計上限を超えたため追加の保持解除を見送っている。
 
 旧migration由来closureのbackfillはエラー確認と再実行が必要な移行操作なので自動化せず、以下の管理API手順を使う。
 

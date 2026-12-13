@@ -62,7 +62,7 @@ R2・D1 の binding ID の設定や鍵生成は [セットアップガイド](do
 - `staging → ingest → finalize` の 3 段 publish、finalize が 1 つの `db.batch()` で `latest` を atomic に更新
 - 決定論的 `build_id` = `sha256(host:system:gitRev:flakeLockHash:toplevelStorePath)[:36]` — 再実行は冪等
 - host ごとの build 履歴 + rollback root 登録
-- host ごとの最新 3 世代と pin / rollback root を保持し、narinfo 非公開化から NAR 削除まで 1 時間の猶予を強制する世代 GC
+- host ごとに通常は直近 5 世代を保持対象とし、容量逼迫時も最新 2 世代と pin / rollback root を保護する。narinfo 非公開化から NAR 削除まで 1 時間の猶予を設ける。
 
 ### Edge & cost
 

@@ -33,7 +33,7 @@ bun run db:migrate:remote
 
 ### 旧 KV 構成からの更新
 
-Worker 更新前に `0005_quota_state.sql` まで適用する。旧 KV のみに独自の `nix-cache-info` があれば、同じキーで R2 にコピーする。
+Worker 更新前に `0007_capacity.sql` まで適用する。旧 KV のみに独自の `nix-cache-info` があれば、同じキーで R2 にコピーする。
 
 Quota を移行しない場合、初回集計が成功するまで配信が許可される。停止中の環境では次の手順で状態を引き継ぐ。
 

@@ -82,7 +82,7 @@ Workers Builds runs `wrangler d1 migrations apply --remote && wrangler deploy` o
 - `staging → ingest → finalize` three-phase publish, finalize moves `latest` in a single `db.batch()`
 - Deterministic `build_id` = `sha256(host:system:gitRev:flakeLockHash:toplevelStorePath)[:36]` — re-runs are idempotent
 - Per-host build history with rollback root registration
-- Safe generational GC: keep the latest 3 builds per host plus pins/rollback roots, then enforce a one-hour narinfo-to-NAR deletion grace period
+- Safe generational GC: consider the latest five generations per host for retention, protect the latest two plus pins and rollback roots under storage pressure, then enforce a one-hour narinfo-to-NAR deletion grace period
 
 ### Edge & cost
 
