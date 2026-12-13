@@ -6,12 +6,12 @@ cf-edgeNix は R2 の月次無料枠を超えそうな場合に read path を自
 
 read path の手前には Workers Cache（`wrangler.toml` の `[cache]`）があり、edge ヒット時は Worker 自体が起動しないため quota guard を通らない。これは意図した挙動である。
 
-- edge ヒットは R2 / KV に一切到達しないため、kill-switch の目的（R2 無料枠超過の防止）と矛盾しない。`killed` 中もキャッシュ済みコンテンツが配信され続けることがあるが、R2 消費はゼロ。
+- edge ヒットは R2 / D1 に一切到達しないため、kill-switch の目的（R2 無料枠超過の防止）と矛盾しない。`killed` 中もキャッシュ済みコンテンツが配信され続けることがあるが、R2 消費はゼロ。
 - `killed` 時の 503 は `Cache-Control: no-store` を付けて返すため、エラー応答が edge にキャッシュされて解除後も 503 が返り続けることはない。
 
 ## 監視対象としきい値
 
-quota用Cron Trigger（`*/5 * * * *`）が Cloudflare GraphQL Analytics API を読み、月初 UTC から現在までの使用量を `META_KV` の `quota:state` に保存する。別のhourly trigger（`17 * * * *`）は世代GC専用で、quota集計は実行しない。
+quota用Cron Trigger（`*/5 * * * *`）が Cloudflare GraphQL Analytics API を読み、判定結果を D1 の `quota_state` に 1 件保存する。別のhourly trigger（`17 * * * *`）は世代GC専用で、quota集計は実行しない。
 
 | 指標 | 無料枠 | `warn` | `killed` |
 | --- | ---: | ---: | ---: |
@@ -21,7 +21,7 @@ quota用Cron Trigger（`*/5 * * * *`）が Cloudflare GraphQL Analytics API を�
 
 いずれか 1 指標でも 95% 以上になると `killed` になり、read path は 503 を返す。80% 以上 95% 未満では `warn` だが配信は継続する。
 
-R2 storage は SI の 10 GB を無料枠として扱う。これは現在値 guard であり、厳密な月次 GB-month 計算ではない。R2 課金は GB-month 月平均だが、kill-switch 目的では月内の `payloadSize` 最大値で現在 R2 に載っている量を近似し、10 GB 超過を防ぐ guard として割り切る。
+操作回数は UTC 月初から集計する。ストレージは直近 1 時間の最新の `payloadSize` で判定する。月平均の課金額は算出しない。
 
 ## Cloudflare token
 
@@ -44,7 +44,7 @@ CF_ACCOUNT_ID="your-cloudflare-account-id"
 ```
 
 `CF_ACCOUNT_ID` と `QUOTA_R2_BUCKET_NAME` は Secret ではないため、通常は `wrangler.toml` の `[vars]` に置く。`CF_ANALYTICS_TOKEN` は Secret として扱い、`wrangler.toml` には書かない。
-`wrangler.toml` の `CF_ACCOUNT_ID = "REPLACE_WITH_CLOUDFLARE_ACCOUNT_ID"` は deploy 前に実 Cloudflare Account ID へ必ず書き換える。
+
 
 ## 状態確認
 
@@ -54,18 +54,11 @@ CF_ACCOUNT_ID="your-cloudflare-account-id"
 curl https://cf-edgenix.example.workers.dev/api/quota/status
 ```
 
-まだ Cron が state を保存していない場合は次を返す。
-
-```json
-{ "state": "ok", "checkedAt": null }
-```
+初回集計前は `state` が `ok`、`checkedAt` が `null` で、配信を許可する。
 
 ## 手動解除
 
-`killed` の解除方法は 3 通りある。
-
-1. 次の 5 分 Cron で使用量が 95% を下回れば自動で `ok` に解除される（月初の usage リセットで通常は数分で解除）。
-2. 管理 API で `ok` に戻す。
+次の集計で全指標が 95% 未満になると配信が再開する。月が変わると前月の停止判定は無効になる。手動で再開するには次を実行する。
 
 ```bash
 curl -X POST \
@@ -73,16 +66,7 @@ curl -X POST \
   https://cf-edgenix.example.workers.dev/api/quota/reset
 ```
 
-L0 cache は epoch カウンタで管理されており、reset API は epoch をインクリメントするため即座に反映される。ただし他 isolate では KV edge cache の伝播遅延（最大 60 秒程度）により古い state を返す可能性がある。
-
-3. KV の state と epoch を削除する。
-
-```bash
-bunx wrangler kv key delete --binding=META_KV quota:state
-bunx wrangler kv key delete --binding=META_KV quota:epoch
-```
-
-`quota:epoch` を削除しないと、既存 isolate の L0 cache が無効化されず古い state を返し続ける。
+各 isolate は初回と 60 秒の期限切れ時に D1 を読む。停止・解除の反映には通常 60 秒程度の遅れが加わり得る。使用量の集計や D1 の応答にかかる時間は別途発生する。状態取得に失敗した場合、Worker は配信を見合わせて 503 と `Retry-After: 60` を返し、次の要求で再取得する。
 
 手動解除しても同じ月の使用量が 95% 以上のままなら、次の Cron で再び `killed` になる。
 

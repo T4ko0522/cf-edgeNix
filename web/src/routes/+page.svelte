@@ -69,7 +69,7 @@
   const features = [
     {
       title: "Edge-first reads",
-      body: "narinfo と NAR 本体は Workers Cache → R2。D1 は read path に一切乗らない。",
+      body: "narinfo と NAR は Workers Cache と R2 から配信。D1 の使用量判定は 60 秒間保持する。",
     },
     {
       title: "Signed & verifiable",

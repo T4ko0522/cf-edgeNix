@@ -23,7 +23,7 @@ bun run test:integration
 ## D1 schema 変更
 
 ```bash
-# src/db/schema.ts を変更したら:
+# src/infrastructure/db/schema.ts を変更したら:
 bun run db:generate          # drizzle/ ディレクトリに差分 SQL を生成
 # 内容を確認後、migrations/0001_init.sql へ反映してから:
 bun run db:migrate:local     # ローカル D1 へ適用
@@ -71,6 +71,6 @@ CF_ACCOUNT_ID=your-cloudflare-account-id
 | `CLOUDFLARE_D1_DATABASE_ID` | 変数 | drizzle-kit が使う D1 database ID（`db:generate` 実行時のみ必要）。 | ローカル開発環境 |
 | `CLOUDFLARE_D1_TOKEN` | 変数 | drizzle-kit が使う D1 API トークン（`db:generate` 実行時のみ必要）。 | ローカル開発環境 |
 
-- publish は専用の R2 S3 API key pair と `ADMIN_TOKEN` を使い、KV write 用トークンは不要。
+- publish は専用の R2 S3 API key pair と `ADMIN_TOKEN` を使う。
 - `wrangler.toml` の `[vars]` には `CACHE_INFO_PRIORITY` / `CF_ACCOUNT_ID` / `QUOTA_R2_BUCKET_NAME` などの非 Secret のみ置く。Secret 類は絶対に `[vars]` に書かない。`CF_ACCOUNT_ID` のプレースホルダー書き換えは [`docs/setup.md` §4](docs/setup.md#4-worker-デプロイ) を参照。
 - `drizzle.config.ts` の `dbCredentials` は環境変数参照のみ（`CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_D1_DATABASE_ID` / `CLOUDFLARE_D1_TOKEN`）。

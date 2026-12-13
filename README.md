@@ -10,12 +10,12 @@
 Cloudflare、Cloudflare Workers、およびR2は、Cloudflare, Inc.の商標です。  
 
 cf-edgeNix は Cloudflare Workers に署名付き [Nix binary cache](https://nixos.org/manual/nix/stable/command-ref/new-cli/nix3-help-stores.html) 基盤をdeployするプロジェクトです。  
-R2 が NAR / narinfo の正本、Workers Cache が配信キャッシュ、D1 が build 履歴・`latest`・rollback root・GC live-set を持つ control plane。narinfo / NAR は `Workers Cache → R2` で配信し、D1 を経由しない。KV は quota 状態と任意の `nix-cache-info` コピーを保持する。
+R2 に NAR と narinfo を保存し、Workers Cache で配信する。D1 はビルド履歴、ロールバック、GC、R2 使用量の監視状態を管理する。
 
 **Self-hosted、かつ Cloudflare 内で完結。** 自分の Cloudflare アカウントに自分の Worker を deploy する形なので、cache も署名鍵も完全に自分の手元にあり、サードパーティを経由しない。  
-さらに実体は Cloudflare のエッジ（Workers + R2 + KV + D1 + Workers Cache + Workers Builds）に閉じており、**VPS も origin server もコンテナも、GitHub Actions の deploy pipeline も不要**。  
+さらに実体は Cloudflare のエッジ（Workers + R2 + D1 + Workers Cache + Workers Builds）に閉じており、**VPS も origin server もコンテナも、GitHub Actions の deploy pipeline も不要**。
 Cloudflare の外で動くのは、自分の NixOS flake repo に置いた GitHub Actions job が cf-edgeNix を checkout してその `scripts/publish.sh` を回し、署名済み NAR を build & upload する部分だけ。  
-> flake repo 側に publish ロジックは持たず、[`.github/templates/publish-cache.yml`](.github/templates/publish-cache.yml) の workflow テンプレートをそのまま配置するだけで済む。
+> flake repo 側に publish ロジックは持たず、[`.github/templates/publish-cache.yml`](.github/templates/publish-cache.yml) を配置し、[公開対象と署名鍵を設定する](docs/setup.md#6-初回-publish)。
 
 目標は **Cloudflare 無料枠で global な署名付き binary cache を持つ** こと。
 
@@ -33,18 +33,19 @@ Deploy Button
 | `CF_ACCOUNT_ID` | `wrangler.toml` の `[vars]` | quota チェック対象の Cloudflare アカウント ID。 |
 | `QUOTA_R2_BUCKET_NAME` | `wrangler.toml` の `[vars]` | quota チェック対象の R2 バケット名。 |
 
-NixOS の flake リポジトリで [publish workflow](.github/templates/publish-cache.yml) を使う場合は、そのリポジトリの GitHub Environment `production` に次を登録する。`ADMIN_TOKEN` は Worker に登録した値と同じにする。
+NixOS の flake リポジトリで [publish workflow](.github/templates/publish-cache.yml) を使う場合は、Repository Variable `PUBLISH_HOSTS` に対象ホストを空白区切りで指定し、GitHub Environment `production` に次を登録する。`ADMIN_TOKEN` は Worker に登録した値と同じにする。
 
 | 名前 | 種別 | 用途 |
 | --- | --- | --- |
 | `CACHE_PRIVATE_KEY` | Secret | Nix binary cache の署名秘密鍵。 |
+| `CACHE_PUBLIC_KEY` | Variable | ビルド時に自前 cache を検証する公開鍵。 |
 | `ADMIN_TOKEN` | Secret | Worker 管理 API の認証。 |
 | `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` | Secret | R2 S3 API の認証情報。 |
 | `API_BASE_URL` | Variable | デプロイ済み Worker の URL。 |
 | `CLOUDFLARE_ACCOUNT_ID` | Variable | Cloudflare アカウント ID。 |
 | `R2_BUCKET_NAME` | Variable | publish 先の R2 バケット名。 |
 
-R2・KV・D1 の binding ID の設定や鍵生成は [セットアップガイド](docs/setup.md) を参照。
+R2・D1 の binding ID の設定や鍵生成は [セットアップガイド](docs/setup.md) を参照。
 
 ## 機能
 
@@ -120,7 +121,7 @@ flowchart LR
     W --> R2[(R2: NAR_BUCKET)]
 ```
 
-Workers Cache ヒット時は Worker 自体が起動しない（request collapsing 内蔵）。miss 時は R2 を直接読み、無ければ `404` を返して 60 秒だけ edge にキャッシュする。Worker 起動時の quota 判定は引き続き KV を読む。`nix-cache-info` は `Workers Cache → KV → R2 → 既定値` の順で解決する。
+Workers Cache のミス時は配信前に Quota を確認する。各 isolate は D1 の判定結果を 60 秒間保持する。narinfo と NAR は R2 から直接取得し、404 は 60 秒間キャッシュする。`nix-cache-info` は R2 に存在しなければ設定から生成する。
 
 ### Read path — NAR 本体
 
