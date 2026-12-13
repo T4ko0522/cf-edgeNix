@@ -23,6 +23,7 @@ export default defineConfig({
             // G4/G5/G9: scripts/publish.ts のロジック unit テスト
             "test/publish/publish-script.test.ts",
             "test/publish/publish-sh.test.ts",
+            "test/publish/workflow.test.ts",
           ],
           environment: "node",
         },
