@@ -6,7 +6,9 @@ import { handleNar } from "./delivery/nar";
 import { apiApp } from "./http/app";
 import { checkReadPathAllowed } from "./quota/guard";
 import { runQuotaCheck } from "./quota/cron";
-import { runScheduledGc } from "./gc/cron";
+import { scheduleGc } from "./gc/schedule";
+import { recordAccess, pruneAccess } from "./access";
+import { narR2Key, narinfoR2Key } from "./infrastructure/keys";
 
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -30,28 +32,31 @@ export default {
       });
     }
 
-    switch (r.kind) {
-      case "cache-info":
-        return handleCacheInfo(env);
-
-      case "narinfo":
-        return handleNarinfo(env, r.storeHash);
-
-      case "nar":
-        return handleNar(req, env, r.fileName);
-    }
+    if (r.kind === "cache-info") return handleCacheInfo(env);
+    const response = r.kind === "nar"
+      ? await handleNar(req, env, r.fileName)
+      : await handleNarinfo(env, r.storeHash);
+    const key = r.kind === "nar" ? narR2Key(r.fileName) : narinfoR2Key(r.storeHash);
+    const rate = req.method !== "GET" || !response.ok ? 0
+      : r.kind === "nar" && response.status === 200 ? 0.1 : 0.01;
+    recordAccess(env.CONTROL_DB, ctx, key, rate);
+    return response;
   },
 
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    if (controller.cron === "17 * * * *") {
-      await runScheduledGc(env, ctx);
-      return;
+    const tick = controller.scheduledTime;
+    if (new Date(tick).getUTCMinutes() === 0) {
+      ctx.waitUntil(pruneAccess(env.CONTROL_DB, tick).catch((error: unknown) =>
+        console.warn("[access] cleanup failed", error)));
     }
-    if (!env.CF_ACCOUNT_ID || !env.CF_ANALYTICS_TOKEN) {
-      console.warn("[quota] CF_ACCOUNT_ID or CF_ANALYTICS_TOKEN not set; skipping check");
-      return;
+    let sample;
+    try {
+      if (env.CF_ACCOUNT_ID && env.CF_ANALYTICS_TOKEN) {
+        sample = await runQuotaCheck(env, ctx, new Date());
+      }
+    } finally {
+      await scheduleGc(env, ctx, tick, sample);
     }
-    await runQuotaCheck(env, ctx, new Date());
   },
 } satisfies ExportedHandler<Env>;
 

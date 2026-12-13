@@ -338,7 +338,7 @@ GET /api/builds/<build_id>/manifest.json
 
 なお manifest 自体には署名を付けない（決定）。理由と、将来 public cache 化する場合に署名 + freshness を再検討する判断軸は `fixme.md` を参照。
 
-GC は narinfo の非公開化、1 時間の grace、live-set 再検証、NAR の物理削除の順で実行する。hourly Cronは前回のgrace済みNARを最大10件削除した後、新しいnarinfoを最大10件非公開化する。詳細は §8 と `docs/publish.md` を参照。
+GC は narinfo の非公開化、1 時間の grace、live-set 再検証、NAR の物理削除の順で実行する。定期 GC は前回のgrace済みNARを最大10件削除した後、新しいnarinfoを最大10件非公開化する。詳細は §8 と `docs/publish.md` を参照。
 
 ---
 
@@ -377,7 +377,7 @@ delete candidates:
 重要なのは、R2 objectを単純に日付で削除しないこと。
 Nix store pathは世代間で共有されるため、古いbuild由来に見えるNARが最新buildでも必要な場合がある。
 
-そのため、D1 上の host ごとの最新 3 published build、pin、rollback root、24 時間以内の staging build から到達可能な closure を live set として扱い、mark-and-sweep 方式で GC する。
+そのため、D1 上の host ごとの通常 5 世代（容量逼迫時は最低 2 世代）、pin、rollback root、24 時間以内の staging build から到達可能な closure を live set として扱い、mark-and-sweep 方式で GC する。
 
 ```text
 rollback_roots

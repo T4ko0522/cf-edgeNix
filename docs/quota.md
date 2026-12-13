@@ -11,7 +11,7 @@ read path の手前には Workers Cache（`wrangler.toml` の `[cache]`）があ
 
 ## 監視対象としきい値
 
-quota用Cron Trigger（`*/5 * * * *`）が Cloudflare GraphQL Analytics API を読み、判定結果を D1 の `quota_state` に 1 件保存する。別のhourly trigger（`17 * * * *`）は世代GC専用で、quota集計は実行しない。
+quota用Cron Trigger（`*/5 * * * *`）が Cloudflare GraphQL Analytics API を読み、判定結果を D1 の `quota_state` に 1 件保存する。同じ Cron で [世代 GC](publish.md#過去世代を-gc-する) の実行時期を判定する。世代の保持数に影響するのはストレージ使用量だけである。
 
 | 指標 | 無料枠 | `warn` | `killed` |
 | --- | ---: | ---: | ---: |
