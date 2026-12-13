@@ -91,3 +91,27 @@ describe("capacity eviction selection", () => {
   });
 
 });
+
+test.each([
+  { mode: "全探索", hosts: 12, keys: 150 },
+  { mode: "ビーム探索", hosts: 14, keys: 2_000 },
+])("$mode で共有参照の判定が予算を超えたら部分的な解除案を破棄する", ({ hosts, keys }) => {
+  const builds = Array.from({ length: hosts }, (_, i) => build(String(i).padStart(2, "0")));
+  const last = builds.at(-1)!;
+  const objects = Array.from({ length: keys }, (_, mask) => {
+    const owners = builds.slice(0, -1).filter((_, i) => mask & (1 << i)).map(b => b.id);
+    return object(`nar/${mask}`, 1, [last.id, ...owners]);
+  });
+  expect(selectEvictions({ deadBytes: 10, builds, objects }, 100, cold))
+    .toEqual({ buildIds: [], reclaimableBytes: 10, budgetExceeded: true });
+});
+
+test("333ホスト・1万件の単独参照を予算内で評価し、選択した世代の容量だけを返す", () => {
+  const builds = Array.from({ length: 999 }, (_, i) => build(String(i), String(Math.floor(i / 3)), 3 + i % 3));
+  const objects = Array.from({ length: 10_000 }, (_, i) => object(`nar/${i}`, 1, [String(i % builds.length)]));
+  const result = selectEvictions({ deadBytes: 0, builds, objects }, 5_000, cold);
+  const removed = new Set(result.buildIds);
+  expect(result.reclaimableBytes).toBeGreaterThanOrEqual(5_000);
+  expect(result.reclaimableBytes).toBe(objects.filter(o => removed.has(o.owners[0]!)).length);
+  expect(removed.size).toBeLessThan(builds.length);
+});

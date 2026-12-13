@@ -17,6 +17,10 @@ async function reduceRetention(env: Env, targetBytes: number, now: number) {
     return () => ({ frequency: 0, recency: 0 });
   });
   const plan = selectEvictions(candidates, targetBytes, access);
+  if (plan.budgetExceeded) {
+    console.warn("[gc] capacity planning limit exceeded", "search");
+    return;
+  }
   await evictBuilds(db, plan.buildIds, now);
   console.info("[gc] capacity", { targetBytes, reclaimableBytes: plan.reclaimableBytes, builds: plan.buildIds.length });
 }
